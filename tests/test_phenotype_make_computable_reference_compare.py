@@ -2,8 +2,13 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from study_agent_mcp.tools.phenotype_make_computable_emit import emit_capr
 from study_agent_mcp.tools.phenotype_make_computable_validate import validate_capr_source
+
+
+pytestmark = pytest.mark.r_runtime
 
 _ROOT = Path("docs/evaluation/phenotype_make_computable/reference_set/training_cohorts")
 
