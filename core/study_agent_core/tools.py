@@ -486,7 +486,6 @@ def phenotype_recommendations(
     )
 
     allowed_ids = [r.get("phenotype_id") for r in payload.catalog_rows if r.get("phenotype_id")]
-    allowed_set = {pid for pid in allowed_ids}
     max_results = max(0, min(payload.max_results, len(allowed_ids)))
 
     plan = "Suggest relevant phenotypes from catalog for the study intent (stub if no LLM)."

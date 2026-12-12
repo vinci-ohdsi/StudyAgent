@@ -526,6 +526,41 @@ class StubMCPClient:
 
 
 @pytest.mark.acp
+def test_study_agent_tool_facade_delegates_and_requires_confirmation():
+    class ToolFacadeMCP:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def list_tools(self):
+            return [{"name": "external_tool"}]
+
+        def call_tool(self, name, arguments):
+            self.calls.append((name, arguments))
+            return {"echo": arguments}
+
+    client = ToolFacadeMCP()
+    agent = StudyAgent(
+        mcp_client=client,
+        confirmation_required_tools=["protected_tool"],
+    )
+
+    assert agent.list_tools() == [{"name": "external_tool"}]
+    assert agent.call_tool("protected_tool", {"value": 1}) == {
+        "status": "needs_confirmation",
+        "tool": "protected_tool",
+        "warnings": ["Tool execution requires confirmation."],
+    }
+    assert client.calls == []
+
+    result = agent.call_tool("external_tool", {"value": 2})
+
+    assert client.calls == [("external_tool", {"value": 2})]
+    assert result["status"] == "ok"
+    assert result["tool"] == "external_tool"
+    assert result["full_result"] == {"echo": {"value": 2}}
+
+
+@pytest.mark.acp
 def test_flow_phenotype_improvements_calls_tool(monkeypatch):
     import study_agent_acp.agent as agent_module
 

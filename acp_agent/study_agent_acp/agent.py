@@ -17,7 +17,6 @@ from pydantic import ValidationError
 from .phenotype_recommendation_utils import PhenotypeRecommendationMixin
 
 from study_agent_core.models import (
-    CohortMethodsIntentSplitInput,
     CohortLintInput,
     ConceptSetDiffInput,
     ConceptSetPolicyProposal,
@@ -30,7 +29,6 @@ from study_agent_core.models import (
     PhenotypeRecommendationAdviceInput,
     PhenotypeRecommendationPlanInput,
     PhenotypeRecommendationsInput,
-    WorkflowContextDialogueInput,
     PhenotypeMakeComputableInput,
     PhenotypeMakeComputableProposal,
     PhenotypeScopeDraft,
@@ -79,49 +77,6 @@ class MCPClient(Protocol):
 
 
 class StudyAgent(PhenotypeRecommendationMixin):
-    def __init__(
-        self,
-        mcp_client: Optional[MCPClient] = None,
-        allow_core_fallback: bool = True,
-        confirmation_required_tools: Optional[List[str]] = None,
-    ) -> None:
-        self._mcp_client = mcp_client
-        self._allow_core_fallback = allow_core_fallback
-        self._confirmation_required = set(confirmation_required_tools or [])
-        # The configured chat model can be slow and is shared by threaded ACP
-        # requests. Keep proposal mode deterministic and bounded to one call.
-        self._phenotype_make_computable_llm_lock = Lock()
-        # Large concept-review results are immutable, short-lived in-memory records.
-        # They avoid returning hundreds of candidates through an interactive transcript.
-        self._phenotype_review_sessions: Dict[str, Dict[str, Any]] = {}
-        self._phenotype_review_sessions_lock = RLock()
-
-        self._core_tools = {
-            "propose_concept_set_diff": propose_concept_set_diff,
-            "cohort_lint": cohort_lint,
-            "phenotype_recommendation_plan": phenotype_recommendation_plan,
-            "phenotype_recommendations": phenotype_recommendations,
-            "phenotype_recommendation_advice": phenotype_recommendation_advice,
-            "phenotype_improvements": phenotype_improvements,
-            "phenotype_intent_split": phenotype_intent_split,
-            "cohort_methods_intent_split": cohort_methods_intent_split,
-            "workflow_context_dialogue": workflow_context_dialogue,
-        }
-
-        self._schemas = {
-            "propose_concept_set_diff": ConceptSetDiffInput.model_json_schema(),
-            "cohort_lint": CohortLintInput.model_json_schema(),
-            "phenotype_recommendation_plan": PhenotypeRecommendationPlanInput.model_json_schema(),
-            "phenotype_recommendations": PhenotypeRecommendationsInput.model_json_schema(),
-            "phenotype_recommendation_advice": PhenotypeRecommendationAdviceInput.model_json_schema(),
-            "phenotype_improvements": PhenotypeImprovementsInput.model_json_schema(),
-            "phenotype_intent_split": PhenotypeIntentSplitInput.model_json_schema(),
-            "cohort_methods_intent_split": CohortMethodsIntentSplitInput.model_json_schema(),
-            "workflow_context_dialogue": WorkflowContextDialogueInput.model_json_schema(),
-            "keeper_concept_sets_generate": KeeperConceptSetsGenerateInput.model_json_schema(),
-            "keeper_profiles_generate": KeeperProfilesGenerateInput.model_json_schema(),
-        }
-
     def _phenotype_review_ttl_seconds(self) -> int:
         return max(60, int(os.getenv("PHENOTYPE_REVIEW_SESSION_TTL_SECONDS", "1800")))
 
@@ -506,13 +461,6 @@ class StudyAgent(PhenotypeRecommendationMixin):
             if thin:
                 hydrated.append(thin)
         return hydrated
-
-    def list_tools(self) -> List[Dict[str, Any]]:
-        ...
-
-    def call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        ...
-
 
     def __init__(
         self,
@@ -1365,7 +1313,6 @@ class StudyAgent(PhenotypeRecommendationMixin):
 
     def _default_final_recommendation_justification(self, row: Dict[str, Any]) -> str:
         phenotype_role = self._flatten_text(row.get("phenotype_role")).replace("_", " ") or "phenotype"
-        name = row.get("phenotype_name") or row.get("name") or "selected phenotype"
         justification = f"Selected from the top reranked shortlisted candidates as a clinically aligned {phenotype_role} match."
         if len(justification) > 200:
             return "Selected from the top reranked shortlisted candidates as a clinically aligned match."
@@ -2756,14 +2703,19 @@ class StudyAgent(PhenotypeRecommendationMixin):
         # validated proposal policies; no implicit removal is permitted in this slice.
         raw_base = request.atlas_constraints.get("base_expression")
         base_items = raw_base.get("items", []) if isinstance(raw_base, dict) and isinstance(raw_base.get("items"), list) else []
+
         def expression_item_id(entry: Any) -> int | None:
-            if not isinstance(entry, dict): return None
+            if not isinstance(entry, dict):
+                return None
             value = entry.get("conceptId") or entry.get("concept_id") or entry.get("CONCEPT_ID")
             concept = entry.get("concept")
             if value is None and isinstance(concept, dict):
                 value = concept.get("conceptId") or concept.get("concept_id") or concept.get("CONCEPT_ID")
-            try: return int(value) if value is not None else None
-            except (TypeError, ValueError): return None
+            try:
+                return int(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+
         base_by_id = {concept_id: entry for entry in base_items if (concept_id := expression_item_id(entry)) is not None}
         proposed_by_id = {expression_item_id(entry): entry for entry in proposed_expression_items}
         expression_items = list(base_by_id.values())
