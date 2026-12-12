@@ -1701,6 +1701,91 @@ def test_concept_set_authoring_retains_compact_cohort_handoff_context(monkeypatc
     assert result["dialogue"]["answer"] == "Start by reviewing the multiple myeloma Condition concepts."
 
 
+@pytest.mark.acp
+def test_concept_set_proposal_returns_unavailable_without_mcp():
+    result = StudyAgent().run_concept_set_proposal_flow(
+        "Test drug exposure", target_domain="Drug"
+    )
+
+    assert result["status"] == "unavailable"
+    assert "MCP client unavailable" in result["warnings"][0]
+
+
+@pytest.mark.acp
+def test_concept_set_proposal_filters_candidates_and_requires_technical_gate():
+    class ProposalMCP:
+        def list_tools(self):
+            return []
+
+        def call_tool(self, name, arguments):
+            if name == "phenotype_make_computable_prompt_bundle":
+                return {"error": "not needed for focused test"}
+            if name == "vocab_search_standard":
+                assert arguments["domains"] == ["Drug"]
+                return {
+                    "concepts": [
+                        {
+                            "conceptId": 100,
+                            "conceptName": "Test drug",
+                            "domainId": "Drug",
+                            "conceptClassId": "Clinical Drug",
+                            "vocabularyId": "RxNorm",
+                            "standardConcept": "S",
+                        },
+                        {
+                            "conceptId": 200,
+                            "conceptName": "Off-domain procedure",
+                            "domainId": "Procedure",
+                            "standardConcept": "S",
+                        },
+                    ]
+                }
+            if name == "concept_set_expression_validate":
+                assert arguments["domain"] == "Drug"
+                assert [item["concept_id"] for item in arguments["items"]] == [100]
+                return {
+                    "status": "passed",
+                    "messages": [],
+                    "wrapper": "fixed_minimal_direct_entry_cohort",
+                }
+            raise AssertionError(name)
+
+    agent = StudyAgent(mcp_client=ProposalMCP())
+    agent._call_llm = lambda _prompt, required_keys: LLMCallResult(
+        status="ok",
+        parsed_content={
+            "proposed_items": [
+                {"concept_id": 100, "rationale": "Retrieved standard drug candidate."}
+            ],
+            "warnings": [],
+        },
+    )
+    result = agent.run_concept_set_proposal_flow(
+        "Test drug exposure",
+        clarification_answers={"route_scope": "all routes"},
+        target_domain="Drug",
+    )
+
+    assert [row["conceptId"] for row in result["candidates"]] == [100]
+    assert [row["concept_id"] for row in result["proposed_items"]] == [100]
+    assert result["validation"]["status"] == "passed"
+
+
+@pytest.mark.acp
+def test_concept_set_policy_review_rejects_rows_outside_candidate_snapshot():
+    result = StudyAgent(mcp_client=object()).run_concept_set_policy_review_flow(
+        narrative_statement="Test drug exposure",
+        target_domain="Drug",
+        candidate_snapshot=[
+            {"conceptId": 100, "domainId": "Drug", "standardConcept": "S"}
+        ],
+        reviewed_items=[{"concept_id": 200, "rationale": "Not retrieved."}],
+    )
+
+    assert result["status"] == "needs_clarification"
+    assert result["validation"]["status"] == "failed"
+
+
 def _run_post(path: str, body: dict):
     handler = acp_server.ACPRequestHandler.__new__(acp_server.ACPRequestHandler)
     handler.path = path
