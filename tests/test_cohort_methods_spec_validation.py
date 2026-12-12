@@ -3,6 +3,9 @@ import pytest
 from study_agent_core.cohort_methods_spec_validation import (
     LLM_FILLED_SECTIONS,
     COHORT_METHODS_SPEC_TOP_LEVEL_KEYS,
+    backfill_section_from_defaults,
+    cohort_methods_spec_to_shell_recommendation,
+    merge_client_metadata,
     validate_section,
     validate_cohort_methods_spec,
 )
@@ -119,12 +122,6 @@ def test_validate_section_rejects_unknown_section() -> None:
     assert violations and "unknown section" in violations[0]
 
 
-from study_agent_core.cohort_methods_spec_validation import (
-    backfill_section_from_defaults,
-    merge_client_metadata,
-)
-
-
 def test_merge_client_metadata_overrides_llm_cohorts() -> None:
     spec = _minimal_valid_spec()
     client_cohort_defs = {
@@ -184,9 +181,6 @@ def test_backfill_section_rejects_unknown_section() -> None:
     defaults = _minimal_valid_spec()
     with pytest.raises(ValueError):
         backfill_section_from_defaults(spec, defaults, "unknownSection")
-
-
-from study_agent_core.cohort_methods_spec_validation import cohort_methods_spec_to_shell_recommendation
 
 
 def _full_spec_with_tar() -> dict:

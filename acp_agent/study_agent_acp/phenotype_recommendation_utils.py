@@ -869,7 +869,6 @@ class PhenotypeRecommendationMixin:
 
     def _default_final_recommendation_justification(self, row: Dict[str, Any]) -> str:
         phenotype_role = self._flatten_text(row.get("phenotype_role")).replace("_", " ") or "phenotype"
-        name = row.get("phenotype_name") or row.get("name") or "selected phenotype"
         justification = f"Selected from the top reranked shortlisted candidates as a clinically aligned {phenotype_role} match."
         if len(justification) > 200:
             return "Selected from the top reranked shortlisted candidates as a clinically aligned match."

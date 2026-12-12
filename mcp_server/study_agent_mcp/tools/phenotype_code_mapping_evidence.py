@@ -66,7 +66,9 @@ def _source_lanes(summary: Dict[str, Any], maximum_codes: int) -> List[Dict[str,
 
 def _atlas_concept(row: Dict[str, Any], prefix: str) -> Dict[str, Any]:
     """Return the fully hydrated WebAPI v2 concept object for an Atlas expression item."""
-    field = lambda name, default=None: row.get(f"{prefix}_{name}", default)
+    def field(name: str, default: Any = None) -> Any:
+        return row.get(f"{prefix}_{name}", default)
+
     standard_concept = field("standard_concept") or ""
     invalid_reason = field("invalid_reason")
     return {
