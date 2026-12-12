@@ -106,6 +106,46 @@ services:
       - persistence_allowed
     validation:
       - dialogue only; proposal and persistence are not enabled by this stage
+
+  concept_set_proposal:
+    endpoint: /flows/concept_set_proposal
+    mcp_tools:
+      - phenotype_make_computable_prompt_bundle
+      - vocab_search_standard
+      - concept_set_expression_validate
+    input:
+      - narrative_statement
+      - clarification_answers
+      - target_domain
+      - atlas_constraints
+      - candidate_limit
+    output:
+      - bounded candidate slice and retrieval provenance
+      - provisional policy rows
+      - technical validation result
+      - deterministic extension diff when a saved expression is supplied
+    validation:
+      - candidate retrieval is review material only and does not persist or alter Selected
+      - provisional policy rows must refer to retrieved standard concepts in the declared domain
+      - technical validation does not establish clinical validity or WebAPI compatibility
+
+  concept_set_policy_review:
+    endpoint: /flows/concept_set_policy_review
+    mcp_tools:
+      - concept_set_expression_validate
+    input:
+      - narrative_statement
+      - target_domain
+      - candidate_snapshot
+      - reviewed_items
+      - atlas_constraints
+    output:
+      - validated user-selected policy rows
+      - technical validation result
+      - deterministic extension diff
+    validation:
+      - retrieval-free; reviewed rows must be from the supplied candidate snapshot
+      - no implicit removal or persistence is allowed
   phenotype_improvements:
     endpoint: /flows/phenotype_improvements
     mcp_tools:

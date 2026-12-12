@@ -7,7 +7,12 @@ from study_agent_acp.llm_client import LLMCallResult
 from study_agent_acp.agent import StudyAgent
 from study_agent_mcp.tools.phenotype_make_computable_emit import emit_capr
 import study_agent_mcp.tools.phenotype_make_computable_validate as capr_validate
-from study_agent_mcp.tools.phenotype_make_computable_validate import _r_library_path, _r_script_path, validate_capr_source
+from study_agent_mcp.tools.phenotype_make_computable_validate import (
+    _r_library_path,
+    _r_script_path,
+    validate_capr_source,
+    validate_concept_set_expression,
+)
 from study_agent_mcp.tools.phenotype_make_computable import _load_bundle
 from study_agent_core.models import PhenotypeMakeComputableInput
 
@@ -62,6 +67,23 @@ def test_unconfirmed_request_needs_clarification():
     result = StudyAgent().run_phenotype_make_computable_flow("earliest cirrhosis")
     assert result["status"] == "needs_clarification"
     assert "index_event" in result["missing_scope_fields"]
+
+
+def test_concept_set_expression_validation_rejects_incomplete_input_without_r():
+    assert validate_concept_set_expression("", []) == {
+        "status": "failed",
+        "messages": ["concept_set_domain_required"],
+    }
+    assert validate_concept_set_expression("Drug", []) == {
+        "status": "failed",
+        "messages": ["concept_set_items_required"],
+    }
+    assert validate_concept_set_expression(
+        "Drug", [{"concept_id": 1, "domain": "Condition"}]
+    ) == {
+        "status": "failed",
+        "messages": ["concept_set_items_must_share_declared_domain"],
+    }
 
 
 def test_scope_draft_is_advisory_and_never_retrieves_or_emits():
