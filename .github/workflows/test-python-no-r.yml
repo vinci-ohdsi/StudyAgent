@@ -1,0 +1,21 @@
+name: Test Python without R runtime
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-python-no-r:
+    runs-on: ubuntu-latest
+    env:
+      R_SCRIPT: /nonexistent/study-agent-r/Rscript
+      R_LIBS_USER: /nonexistent/study-agent-r/library
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --extra dev doit test_python

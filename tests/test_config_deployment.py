@@ -53,6 +53,9 @@ def test_dodo_suite_membership_and_smoke_credentials() -> None:
     import dodo
 
     assert dodo.task_run_all()["task_dep"] == ["test_all"]
+    assert dodo.task_test_python()["actions"] == [
+        dodo._pytest_cmd("not r_client_compatibility and not r_runtime")
+    ]
     assert set(dodo.task_run_smoke_suite()["task_dep"]) == set(dodo.LOCAL_SMOKE_TASKS)
     assert "smoke_cohort_methods_intent_split_flow" in dodo.LOCAL_SMOKE_TASKS
     assert "smoke_phenotype_validation_review_flow" in dodo.LOCAL_SMOKE_TASKS
@@ -64,6 +67,13 @@ def test_dodo_suite_membership_and_smoke_credentials() -> None:
     with pytest.raises(RuntimeError, match="LLM_API_KEY"):
         dodo._require_llm_api_key({})
     dodo._require_llm_api_key({"LLM_AUTHENTICATION": "none"})
+
+
+def test_python_without_r_workflow_forces_invalid_r_paths() -> None:
+    workflow = Path(".github/workflows/test-python-no-r.yml").read_text(encoding="utf-8")
+    assert "R_SCRIPT: /nonexistent/study-agent-r/Rscript" in workflow
+    assert "R_LIBS_USER: /nonexistent/study-agent-r/library" in workflow
+    assert "uv run --extra dev doit test_python" in workflow
 
 
 def test_dodo_runtime_environment_is_loadable() -> None:

@@ -259,7 +259,7 @@ def task_test_unit():
 def task_test_python():
     """Run the self-contained Study Agent Python test gate."""
     return {
-        "actions": [_pytest_cmd("not r_client_compatibility")],
+        "actions": [_pytest_cmd("not r_client_compatibility and not r_runtime")],
         "verbosity": 2,
     }
 

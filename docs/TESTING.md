@@ -113,7 +113,7 @@ doit test_all
 Task dependencies:
 
 - `test_unit` depends on `test_core`, `test_acp`, and `test_mcp`.
-- `test_python` is the deterministic, self-contained Study Agent Python test gate. It excludes the installed companion R-client compatibility test and does not make live service calls.
+- `test_python` is the deterministic, self-contained Study Agent Python test gate. It excludes installed companion R-client compatibility and Capr/CirceR runtime tests (`r_client_compatibility` and `r_runtime`) and does not make live service calls. CI runs this gate with invalid R paths so an accidental R dependency fails visibly.
 - `test_r_client_compatibility` verifies the installed external `slashOhdsiAcpClient` and `slashOhdsiStrategusAssistant` packages, their public contract, and the Strategus runtime report using the same configured R library as ACP validation.
   It is also available from `GET /health?deep=1` as `mcp_r_client`; use that report only for packages installed in the ACP/MCP service R library, not a remote user's R client.
 - `test_all` and `run_all` are the full supported-deployment gate: they include `test_python` coverage and the installed R-client compatibility test. They require the selected R runtime and R library to be available, but do not make live service calls.

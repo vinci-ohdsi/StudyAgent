@@ -253,6 +253,7 @@ def test_scope_draft_rejects_incomplete_supported_response():
     json.dumps(result)
 
 
+@pytest.mark.r_runtime
 def test_710_simple_condition_fixture():
     emitted = emit_capr({"index_event": "Cirrhosis", "entry_limit": "First", "exit_strategy": "observation"}, _policy_concept_sets("710"))
     validated = validate_capr_source(emitted["capr_code"])
@@ -267,6 +268,7 @@ def test_710_simple_condition_fixture():
     assert "EndStrategy" not in circe
 
 
+@pytest.mark.r_runtime
 def test_222_visit_overlap_fixture():
     emitted = emit_capr({"index_event": "SJS/TEN", "entry_limit": "All", "visit_overlap": True, "visit_overlap_mode": "entry", "exit_strategy": {"type": "fixed", "offset_days": 1}}, _policy_concept_sets("222"))
     validated = validate_capr_source(emitted["capr_code"])
@@ -278,6 +280,7 @@ def test_222_visit_overlap_fixture():
     assert len(circe["InclusionRules"]) == 0
 
 
+@pytest.mark.r_runtime
 def test_visit_overlap_fixture_accepts_observation_exit():
     emitted = emit_capr(
         {"index_event": "SJS/TEN", "entry_limit": "All", "prior_observation": 365,
@@ -290,6 +293,7 @@ def test_visit_overlap_fixture_accepts_observation_exit():
     assert "EndStrategy" not in validated["circe_json"]
 
 
+@pytest.mark.r_runtime
 def test_confirmed_provided_concept_set_returns_validated_artifacts():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": "0", "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
     result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "provided_only", _concept_sets("710"))
@@ -681,6 +685,7 @@ def test_validator_failure_reports_bounded_runtime_diagnostics(monkeypatch):
 
 
 
+@pytest.mark.r_runtime
 def test_concept_set_policy_is_preserved_from_reviewed_items():
     emitted = emit_capr({"index_event": "Cirrhosis", "entry_limit": "First", "exit_strategy": "observation"}, _policy_concept_sets("710"))
     circe = validate_capr_source(emitted["capr_code"])["circe_json"]
@@ -688,6 +693,7 @@ def test_concept_set_policy_is_preserved_from_reviewed_items():
     assert not any(item["includeMapped"] for item in circe["ConceptSets"][0]["expression"]["items"])
 
 
+@pytest.mark.r_runtime
 def test_supported_training_cases_compile_with_reviewed_policies():
     cases = [
         ("710", {"index_event": "Cirrhosis", "entry_limit": "First", "exit_strategy": "observation"}),
@@ -712,6 +718,9 @@ def test_emitted_capr_is_a_pure_function_artifact():
     assert emitted["entry_point"] == "phenotype_make_computable_definition"
     assert "phenotype_make_computable_definition <- function()" in emitted["capr_code"]
     assert "writeCohort" not in emitted["capr_code"]
+
+
+@pytest.mark.r_runtime
 def test_era_days_becomes_circe_collapse_settings():
     emitted = emit_capr({"index_event": "Anorexia", "entry_limit": "All", "exit_strategy": {"type": "fixed", "offset_days": 30}, "era_days": 365}, _policy_concept_sets("1340"))
     circe = validate_capr_source(emitted["capr_code"])["circe_json"]
@@ -726,6 +735,7 @@ def test_era_days_becomes_circe_collapse_settings():
     ("Visit", "visit", "VisitOccurrence"),
     ("Device", "deviceExposure", "DeviceExposure"),
 ])
+@pytest.mark.r_runtime
 def test_supported_noncondition_direct_entry_domains_compile(domain, constructor, circe_key):
     emitted = emit_capr(
         {"index_event": f"{domain} event", "entry_limit": "First", "exit_strategy": "observation"},
@@ -760,6 +770,7 @@ def test_mixed_domain_concept_set_returns_clarification_card_before_emission():
     assert result["clarification_provenance"]["detected_from"] == "reviewed_concept_sets"
 
 
+@pytest.mark.r_runtime
 def test_confirmed_condition_or_observation_entry_compiles_for_858():
     scope = {
         "index_event": "Rheumatoid arthritis",
@@ -795,6 +806,7 @@ def test_mixed_domain_policy_fails_closed_for_unsupported_domain_combinations():
     assert emitted["messages"] == ["mixed_domain_concept_set_requires_explicit_multi_domain_plan"]
 
 
+@pytest.mark.r_runtime
 def test_temporal_followup_with_continuous_observation_compiles():
     scope = {"index_event": "Transverse myelitis", "entry_limit": "All", "exit_strategy": {"type": "fixed", "index": "startDate", "offset_days": 1}, "temporal_followup": {"index_concept_set": "Transverse Myelitis", "trigger_concept_set": "Symptoms for Transverse Myelitis", "followup_days": 30, "washout_days": 365}}
     emitted = emit_capr(scope, _policy_concept_sets("63"))
@@ -805,6 +817,7 @@ def test_temporal_followup_with_continuous_observation_compiles():
     assert circe["PrimaryCriteria"]["ObservationWindow"] == {"PriorDays": 365, "PostDays": 0}
 
 
+@pytest.mark.r_runtime
 def test_single_condition_prior_observation_scope_is_preserved_in_circe():
     emitted = emit_capr({"index_event": "Cirrhosis", "entry_limit": "First", "prior_observation": 365, "exit_strategy": "observation"}, _policy_concept_sets("710"))
     circe = validate_capr_source(emitted["capr_code"])["circe_json"]
@@ -830,6 +843,7 @@ def test_visit_overlap_requires_explicit_mode_before_emission():
     assert emit_capr({"index_event": "SJS/TEN", "entry_limit": "First", "visit_overlap": True, "exit_strategy": {"type": "fixed", "offset_days": 1}}, _policy_concept_sets("222"))["status"] == "failed"
 
 
+@pytest.mark.r_runtime
 def test_visit_overlap_prior_observation_scope_is_preserved_in_circe():
     scope = {"index_event": "SJS/TEN", "entry_limit": "All", "prior_observation": 365, "visit_overlap": True, "visit_overlap_mode": "entry", "exit_strategy": {"type": "fixed", "offset_days": 1}}
     emitted = emit_capr(scope, _policy_concept_sets("222"))
@@ -869,6 +883,7 @@ def test_scope_rejects_undeclared_semantics_before_emission():
     assert result["scope_errors"][0]["type"] == "extra_forbidden"
 
 
+@pytest.mark.r_runtime
 def test_concept_set_input_normalizes_ohdsi_aliases_before_emission():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": 0, "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
     concept_sets = [{"name": "Cirrhosis", "domainId": "Condition", "concepts": [{"conceptId": 4064161, "domainId": "Condition", "includeDescendants": True, "includeMapped": False, "isExcluded": False}]}]
@@ -901,6 +916,7 @@ def test_unsupported_scope_semantics_fail_closed():
     assert windows["messages"] == ["unsupported_temporal_windows_require_explicit_emitter_mode"]
 
 
+@pytest.mark.r_runtime
 def test_drug_entry_with_supporting_condition_occurrence_compiles():
     scope = {
         "index_event": "esketamine",
@@ -986,6 +1002,7 @@ def test_supporting_condition_occurrence_scope_is_typed_and_rejects_an_inverted_
         PhenotypeMakeComputableInput.model_validate(invalid)
 
 
+@pytest.mark.r_runtime
 def test_drug_exposure_followed_by_condition_compiles():
     scope = {
         "index_event": "ACE inhibitor exposure",
