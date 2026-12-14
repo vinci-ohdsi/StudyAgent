@@ -63,6 +63,16 @@ def _policy_concept_sets(case_id: str):
     return list(grouped.values())
 
 
+def _reviewed_requirements(scope):
+    """Explicit deterministic ledger used by tests that exercise confirmed scope."""
+    return [{
+        "id": "index",
+        "text": f"{scope['index_event']} is the index event.",
+        "kind": "index_event",
+        "parameters": {"term": scope["index_event"]},
+    }]
+
+
 def test_unconfirmed_request_needs_clarification():
     result = StudyAgent().run_phenotype_make_computable_flow("earliest cirrhosis")
     assert result["status"] == "needs_clarification"
@@ -185,8 +195,10 @@ def test_scope_draft_normalizes_db_drug_timing_prose_and_exposes_capabilities():
                 "prior_observation_days": 0,
                 "vocabulary_restriction": "RxNorm",
                 "exit_strategy": "observation",
-                "implemented_requirements": ["Atomoxetine is the Drug index event."],
-                "additional_authoring_requirements": ["Route-specific eligibility requires additional authoring."],
+                "proposed_requirements": [
+                    {"id": "index", "text": "Atomoxetine is the Drug index event.", "kind": "index_event", "parameters": {"term": "atomoxetine"}},
+                    {"id": "route", "text": "Route-specific eligibility.", "kind": "route", "parameters": {"route": "oral"}},
+                ],
                 "rationale": "One direct drug entry.",
                 "warnings": [],
             },
@@ -202,8 +214,8 @@ def test_scope_draft_normalizes_db_drug_timing_prose_and_exposes_capabilities():
     assert "vocabulary_restriction" not in result["scope_draft"]
     assert result["vocabulary_search_capabilities"]["provider"] == "db"
     assert any("shortened" in warning for warning in result["scope_draft"]["warnings"])
-    assert result["scope_draft"]["implemented_requirements"] == ["Atomoxetine is the Drug index event."]
-    assert result["scope_draft"]["additional_authoring_requirements"] == ["Route-specific eligibility requires additional authoring."]
+    assert result["scope_draft"]["proposed_requirements"][0]["id"] == "index"
+    assert result["scope_draft"]["proposed_requirements"][1]["kind"] == "route"
     assert '"search_term_style": "concise_clinical_term"' in prompts[0]
 
 
@@ -227,11 +239,28 @@ def test_reviewed_scope_coverage_is_deterministic_and_fail_closed():
     ]
     result = StudyAgent().run_phenotype_make_computable_flow(
         "New users of oral baclofen.", confirmed_scope=True, scope=scope,
-        reviewed_requirements=requirements, coverage_policy="require_complete",
+        reviewed_requirements=requirements,
     )
     assert result["status"] == "needs_additional_authoring"
     assert result["scope_coverage"]["results"][0]["status"] == "covered"
     assert result["scope_coverage"]["results"][1]["status"] == "requires_additional_authoring"
+
+
+def test_confirmed_scope_requires_an_explicit_reviewed_requirements_ledger():
+    scope = {
+        "index_event": "baclofen",
+        "criterion_domains": {"baclofen": "Drug"},
+        "entry_limit": "First",
+        "prior_observation": 365,
+        "index_day_boundary": "included",
+        "windows": "none",
+        "exit_strategy": "observation",
+    }
+    result = StudyAgent().run_phenotype_make_computable_flow(
+        "New users of baclofen.", confirmed_scope=True, scope=scope,
+    )
+    assert result["status"] == "needs_clarification"
+    assert result["clarification_type"] == "reviewed_requirements_required"
 
 
 def test_scope_draft_omits_non_vocabulary_clinical_phrase():
@@ -327,7 +356,7 @@ def test_visit_overlap_fixture_accepts_observation_exit():
 @pytest.mark.r_runtime
 def test_confirmed_provided_concept_set_returns_validated_artifacts():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": "0", "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
-    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "provided_only", _concept_sets("710"))
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "provided_only", _concept_sets("710"), reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "ok"
     assert result["validation"]["status"] == "passed"
     assert isinstance(result["circe_json"], dict)
@@ -373,7 +402,7 @@ def test_visit_or_criterion_expands_to_named_union_lane():
 
 def test_required_concept_review_returns_vocab_candidates():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": "0", "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
-    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope)
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "needs_concept_review"
     assert result["concept_candidates"][0]["conceptId"] == 4064161
     assert result["concept_provenance"]["tool"] == "vocab_search_standard"
@@ -413,7 +442,7 @@ def test_required_drug_concept_review_uses_drug_lane_and_fixed_exit():
         "visit_overlap": False,
     }
     result = StudyAgent(mcp_client=DrugMcp()).run_phenotype_make_computable_flow(
-        "Earliest exposure to warfarin.", True, scope, "required", review_delivery="inline"
+        "Earliest exposure to warfarin.", True, scope, "required", review_delivery="inline", reviewed_requirements=_reviewed_requirements(scope)
     )
     assert result["status"] == "needs_concept_review"
     assert result["review_delivery"] == "inline"
@@ -434,7 +463,7 @@ def test_propose_mode_returns_llm_plan_for_review():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": "0", "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
     agent = StudyAgent(mcp_client=_Mcp())
     agent._call_llm = lambda prompt, required_keys: LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "scope_check": {}, "candidate_assessments": [{"concept_id": 4064161, "precision_eligible": True, "rationale": "matches the confirmed index event"}], "concept_sets": [], "cohort_plan": {}, "assumptions": [], "warnings": []})
-    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose")
+    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose", reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "needs_concept_review"
     assert result["llm_status"] == "ok"
     assert result["proposed_plan"]["status"] == "needs_clarification"
@@ -459,7 +488,7 @@ def test_propose_response_omits_verbose_raw_llm_payload(monkeypatch):
         parsed_content={"status": "ok", "scope_check": {}, "candidate_assessments": [{"concept_id": 4064161, "precision_eligible": True, "rationale": "matches"}], "concept_sets": [], "cohort_plan": {}, "assumptions": [], "warnings": []},
     )
 
-    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose")
+    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose", reviewed_requirements=_reviewed_requirements(scope))
 
     assert result["status"] == "needs_concept_review"
     assert "llm_content_text" not in result["diagnostics"]
@@ -475,7 +504,7 @@ def test_session_delivery_keeps_large_review_rows_out_of_initial_response():
     )
 
     result = agent.run_phenotype_make_computable_flow(
-        "earliest cirrhosis", True, scope, "propose", review_delivery="session"
+        "earliest cirrhosis", True, scope, "propose", review_delivery="session", reviewed_requirements=_reviewed_requirements(scope)
     )
 
     assert result["review_delivery"] == "session"
@@ -506,7 +535,7 @@ def test_grounded_propose_mode_uses_terms_and_rejects_invented_concepts():
         LLMCallResult(status="ok", parsed_content={"status": "ok", "scope_check": {}, "candidate_assessments": [{"concept_id": 4064161, "precision_eligible": True, "rationale": "matches the confirmed index event"}], "concept_sets": [{"name": "Cirrhosis", "domain": "Condition", "items": [{"concept_id": 9999999, "domain": "Condition", "include_descendants": False, "include_mapped": False, "is_excluded": False}]}], "cohort_plan": {"mode": "condition_entry", "entry_limit": "First", "prior_observation_days": 0, "exit_strategy": "observation", "era_days": 0}, "assumptions": [], "warnings": []}),
     ])
     agent._call_llm = lambda prompt, required_keys: next(responses)
-    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose", concept_build_mode="grounded")
+    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose", concept_build_mode="grounded", reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "unavailable"
     assert result["concept_build"]["mode"] == "grounded"
     assert result["concept_provenance"]["search_terms"] == ["Cirrhosis", "Hepatic cirrhosis"]
@@ -547,7 +576,7 @@ def test_grounded_propose_respects_candidate_limit_across_expanded_terms():
     agent._call_llm = lambda prompt, required_keys: next(responses)
 
     result = agent.run_phenotype_make_computable_flow(
-        "earliest parent condition", True, scope, "propose", concept_build_mode="grounded", candidate_limit=2
+        "earliest parent condition", True, scope, "propose", concept_build_mode="grounded", candidate_limit=2, reviewed_requirements=_reviewed_requirements(scope)
     )
 
     assert result["status"] == "needs_concept_review"
@@ -608,7 +637,7 @@ def test_grounded_propose_rejects_redundant_descendant_covered_by_included_ances
     ])
     agent._call_llm = lambda prompt, required_keys: next(responses)
 
-    result = agent.run_phenotype_make_computable_flow("earliest parent condition", True, scope, "propose", concept_build_mode="grounded")
+    result = agent.run_phenotype_make_computable_flow("earliest parent condition", True, scope, "propose", concept_build_mode="grounded", reviewed_requirements=_reviewed_requirements(scope))
 
     assert result["status"] == "needs_concept_review"
     assert result["proposal_validation_status"] == "passed"
@@ -641,7 +670,7 @@ def test_grounded_propose_allows_ineligible_descendant_as_explicit_exclusion():
     ])
     agent._call_llm = lambda prompt, required_keys: next(responses)
 
-    result = agent.run_phenotype_make_computable_flow("earliest parent condition", True, scope, "propose", concept_build_mode="grounded")
+    result = agent.run_phenotype_make_computable_flow("earliest parent condition", True, scope, "propose", concept_build_mode="grounded", reviewed_requirements=_reviewed_requirements(scope))
 
     assert result["status"] == "needs_concept_review"
     assert result["proposed_plan"]["concept_sets"][0]["items"][1]["is_excluded"] is True
@@ -658,7 +687,7 @@ def test_propose_mode_rejects_a_plan_with_an_unsupported_exit_strategy():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": 0, "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
     agent = StudyAgent(mcp_client=_Mcp())
     agent._call_llm = lambda prompt, required_keys: LLMCallResult(status="ok", parsed_content={"status": "ok", "scope_check": {}, "candidate_assessments": [{"concept_id": 4064161, "precision_eligible": True, "rationale": "matches the confirmed index event"}], "concept_sets": [], "cohort_plan": {"exit_strategy": {"type": "observation_end"}}, "assumptions": [], "warnings": []})
-    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose")
+    result = agent.run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "propose", reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "unavailable"
     assert result["proposed_plan"] is None
     assert result["proposal_validation_errors"]
@@ -794,7 +823,7 @@ def test_mixed_domain_concept_set_fails_closed():
 
 def test_mixed_domain_concept_set_returns_clarification_card_before_emission():
     scope = {"index_event": "Rheumatoid arthritis", "criterion_domains": {"Rheumatoid arthritis": "Condition or Observation"}, "entry_limit": "First", "prior_observation": "0", "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
-    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("Earliest rheumatoid arthritis diagnosis by condition or observation date.", True, scope, "provided_only", _policy_concept_sets("858"))
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("Earliest rheumatoid arthritis diagnosis by condition or observation date.", True, scope, "provided_only", _policy_concept_sets("858"), reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "needs_clarification"
     assert result["clarification_type"] == "mixed_domain_entry"
     assert result["detected_concept_sets"][0]["domains"] == ["Condition", "Observation"]
@@ -819,6 +848,7 @@ def test_confirmed_condition_or_observation_entry_compiles_for_858():
         scope,
         "provided_only",
         _policy_concept_sets("858"),
+        reviewed_requirements=_reviewed_requirements(scope),
     )
     assert result["status"] == "ok"
     criteria = result["circe_json"]["PrimaryCriteria"]["CriteriaList"]
@@ -867,7 +897,7 @@ def test_visit_overlap_requires_explicit_mode_before_emission():
         "visit_overlap": True,
     }
     result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow(
-        "SJS/TEN with visit overlap", True, scope, "provided_only", _policy_concept_sets("222")
+        "SJS/TEN with visit overlap", True, scope, "provided_only", _policy_concept_sets("222"), reviewed_requirements=_reviewed_requirements(scope)
     )
     assert result["status"] == "needs_clarification"
     assert result["missing_scope_fields"] == ["visit_overlap_mode"]
@@ -918,7 +948,7 @@ def test_scope_rejects_undeclared_semantics_before_emission():
 def test_concept_set_input_normalizes_ohdsi_aliases_before_emission():
     scope = {"index_event": "Cirrhosis", "criterion_domains": {"Cirrhosis": "Condition"}, "entry_limit": "First", "prior_observation": 0, "index_day_boundary": "included", "windows": "none", "exit_strategy": "observation"}
     concept_sets = [{"name": "Cirrhosis", "domainId": "Condition", "concepts": [{"conceptId": 4064161, "domainId": "Condition", "includeDescendants": True, "includeMapped": False, "isExcluded": False}]}]
-    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "provided_only", concept_sets)
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("earliest cirrhosis", True, scope, "provided_only", concept_sets, reviewed_requirements=_reviewed_requirements(scope))
     assert result["status"] == "ok"
     assert result["circe_json"]["ConceptSets"][0]["expression"]["items"][0]["includeDescendants"] is True
 

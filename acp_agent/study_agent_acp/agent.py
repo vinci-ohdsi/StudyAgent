@@ -4339,10 +4339,9 @@ class StudyAgent(PhenotypeRecommendationMixin):
         candidate_limit: int = 20,
         scope_draft: bool = False,
         reviewed_requirements: Optional[List[Dict[str, Any]]] = None,
-        coverage_policy: str = "not_assessed",
     ) -> Dict[str, Any]:
         try:
-            request = PhenotypeMakeComputableInput(narrative_statement=narrative_statement, confirmed_scope=confirmed_scope, scope=scope or {}, concept_review_mode=concept_review_mode, concept_build_mode=concept_build_mode, review_delivery=review_delivery, candidate_limit=candidate_limit, concept_sets=concept_sets or [], scope_draft=scope_draft, reviewed_requirements=reviewed_requirements or [], coverage_policy=coverage_policy)
+            request = PhenotypeMakeComputableInput(narrative_statement=narrative_statement, confirmed_scope=confirmed_scope, scope=scope or {}, concept_review_mode=concept_review_mode, concept_build_mode=concept_build_mode, review_delivery=review_delivery, candidate_limit=candidate_limit, concept_sets=concept_sets or [], scope_draft=scope_draft, reviewed_requirements=reviewed_requirements or [])
         except ValidationError as exc:
             errors = exc.errors(include_url=False, include_context=False, include_input=False)
             concept_set_errors = [error for error in errors if error.get("loc", (None,))[0] == "concept_sets"]
@@ -4378,10 +4377,16 @@ class StudyAgent(PhenotypeRecommendationMixin):
         missing = [key for key in required_scope if scope_data.get(key) in (None, "", [], {})]
         if not request.confirmed_scope or missing:
             return {"status": "needs_clarification", "narrative_statement": narrative, "required_scope_fields": required_scope, "missing_scope_fields": missing, "questions": ["Confirm the index event and whether it is the first qualifying event or first raw event.", "Confirm the OMOP domain for every clinical criterion.", "Confirm entry-event limit, observation/washout, index-day boundaries, temporal windows, and exit strategy."], "concept_review_mode": request.concept_review_mode}
-        if request.coverage_policy == "require_complete":
-            coverage = self.evaluate_phenotype_scope_coverage(narrative, scope_data, request.reviewed_requirements)
-            if not coverage["complete"]:
-                return {"status": "needs_additional_authoring", "narrative_statement": narrative, "scope": scope_data, "scope_coverage": coverage, "message": "The reviewed requirement ledger is not completely covered by guided Capr. Continue through Atlas authoring or R-based Capr development."}
+        if not request.reviewed_requirements:
+            return {
+                "status": "needs_clarification",
+                "clarification_type": "reviewed_requirements_required",
+                "narrative_statement": narrative,
+                "questions": ["Review and explicitly approve a requirements ledger before requesting guided Capr emission."],
+            }
+        coverage = self.evaluate_phenotype_scope_coverage(narrative, scope_data, request.reviewed_requirements)
+        if not coverage["complete"]:
+            return {"status": "needs_additional_authoring", "narrative_statement": narrative, "scope": scope_data, "scope_coverage": coverage, "message": "The reviewed requirement ledger is not completely covered by guided Capr. Continue through Atlas authoring or R-based Capr development."}
         if scope_data.get("visit_overlap") and scope_data.get("visit_overlap_mode") not in {"entry", "attrition"}:
             return {
                 "status": "needs_clarification",

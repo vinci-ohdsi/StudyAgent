@@ -576,8 +576,9 @@ class PhenotypeScopeDraft(BaseModel):
     visit_term: Optional[str] = Field(default=None, max_length=300)
     visit_domain: Optional[Literal["Visit"]] = None
     exit_strategy: Optional[Literal["observation"]] = None
-    implemented_requirements: List[str] = Field(default_factory=list, max_length=12)
-    additional_authoring_requirements: List[str] = Field(default_factory=list, max_length=12)
+    # Advisory extraction only. The R shell persists these records and asks the
+    # user to explicitly accept them before they become the reviewed ledger.
+    proposed_requirements: List[PhenotypeScopeRequirement] = Field(default_factory=list, max_length=50)
     # Clarification explanations can need to distinguish several possible OMOP
     # domains. Keep them bounded but do not reject an otherwise safe response
     # merely because that explanation is detailed.
@@ -640,6 +641,5 @@ class PhenotypeMakeComputableInput(BaseModel):
     candidate_limit: int = Field(default=20, ge=1, le=500)
     concept_sets: List[PhenotypeReviewedConceptSet] = Field(default_factory=list)
     reviewed_requirements: List[PhenotypeScopeRequirement] = Field(default_factory=list, max_length=50)
-    coverage_policy: Literal["not_assessed", "require_complete"] = "not_assessed"
     # Advisory only: becomes editable checklist defaults, never a confirmed scope.
     scope_draft: bool = False
