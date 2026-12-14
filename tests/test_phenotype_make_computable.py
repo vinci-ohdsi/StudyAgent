@@ -291,6 +291,17 @@ def test_coverage_preflight_returns_coverage_without_retrieving_concepts():
     assert result["scope_coverage"]["complete"] is True
 
 
+def test_scope_constraint_normalizes_dotted_parameter_keys_from_scope_draft():
+    parsed = PhenotypeMakeComputableInput.model_validate({
+        "narrative_statement": "Baclofen.",
+        "reviewed_requirements": [{
+            "id": "index", "text": "Baclofen is the index event.",
+            "kind": "index_event", "parameters": {"index_event.term": "Baclofen"},
+        }],
+    })
+    assert parsed.reviewed_requirements[0].parameters == {"term": "Baclofen"}
+
+
 def test_confirmed_scope_requires_an_explicit_reviewed_requirements_ledger():
     scope = {
         "index_event": "baclofen",

@@ -461,6 +461,28 @@ class PhenotypeScopeRequirement(BaseModel):
     ]
     parameters: Dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_dotted_parameter_keys(cls, value: Any) -> Any:
+        """Accept the unambiguous dotted form some JSON generators emit."""
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        parameters = dict(normalized.get("parameters") or {})
+        kind = str(normalized.get("kind") or "")
+        expected = {
+            "index_event": "term",
+            "domain": "domain",
+            "entry_limit": "value",
+            "prior_observation": "days",
+            "exit_strategy": "value",
+        }.get(kind)
+        dotted_key = f"{kind}.{expected}" if expected else ""
+        if expected and expected not in parameters and dotted_key in parameters:
+            parameters[expected] = parameters.pop(dotted_key)
+        normalized["parameters"] = parameters
+        return normalized
+
     @model_validator(mode="after")
     def require_deterministic_parameters(self) -> "PhenotypeScopeRequirement":
         required_parameter = {
