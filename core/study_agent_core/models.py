@@ -448,6 +448,20 @@ class PhenotypeMakeComputableScope(BaseModel):
     multi_domain_entry_policy: Optional[Literal["diagnosis_only", "any_qualifying_domain", "supporting_evidence_only"]] = None
 
 
+class PhenotypeScopeRequirement(BaseModel):
+    """A user-reviewed narrative requirement used for deterministic coverage checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=500)
+    kind: Literal[
+        "index_event", "domain", "entry_limit", "prior_observation", "exit_strategy",
+        "supporting_condition", "visit_overlap", "temporal_logic", "route", "other",
+    ]
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+
+
 class PhenotypeReviewedConceptItem(BaseModel):
     """One user-reviewed vocabulary item and its inclusion policy."""
 
@@ -562,6 +576,8 @@ class PhenotypeScopeDraft(BaseModel):
     visit_term: Optional[str] = Field(default=None, max_length=300)
     visit_domain: Optional[Literal["Visit"]] = None
     exit_strategy: Optional[Literal["observation"]] = None
+    implemented_requirements: List[str] = Field(default_factory=list, max_length=12)
+    additional_authoring_requirements: List[str] = Field(default_factory=list, max_length=12)
     # Clarification explanations can need to distinguish several possible OMOP
     # domains. Keep them bounded but do not reject an otherwise safe response
     # merely because that explanation is detailed.
@@ -623,5 +639,7 @@ class PhenotypeMakeComputableInput(BaseModel):
     # LLM (see StudyAgent.run_phenotype_make_computable_flow).
     candidate_limit: int = Field(default=20, ge=1, le=500)
     concept_sets: List[PhenotypeReviewedConceptSet] = Field(default_factory=list)
+    reviewed_requirements: List[PhenotypeScopeRequirement] = Field(default_factory=list, max_length=50)
+    coverage_policy: Literal["not_assessed", "require_complete"] = "not_assessed"
     # Advisory only: becomes editable checklist defaults, never a confirmed scope.
     scope_draft: bool = False

@@ -185,6 +185,8 @@ def test_scope_draft_normalizes_db_drug_timing_prose_and_exposes_capabilities():
                 "prior_observation_days": 0,
                 "vocabulary_restriction": "RxNorm",
                 "exit_strategy": "observation",
+                "implemented_requirements": ["Atomoxetine is the Drug index event."],
+                "additional_authoring_requirements": ["Route-specific eligibility requires additional authoring."],
                 "rationale": "One direct drug entry.",
                 "warnings": [],
             },
@@ -200,11 +202,36 @@ def test_scope_draft_normalizes_db_drug_timing_prose_and_exposes_capabilities():
     assert "vocabulary_restriction" not in result["scope_draft"]
     assert result["vocabulary_search_capabilities"]["provider"] == "db"
     assert any("shortened" in warning for warning in result["scope_draft"]["warnings"])
+    assert result["scope_draft"]["implemented_requirements"] == ["Atomoxetine is the Drug index event."]
+    assert result["scope_draft"]["additional_authoring_requirements"] == ["Route-specific eligibility requires additional authoring."]
     assert '"search_term_style": "concise_clinical_term"' in prompts[0]
 
 
 def test_db_drug_term_normalization_keeps_only_the_searchable_clinical_entity():
     assert StudyAgent._normalize_db_drug_index_term("New prescription for oral baclofen") == "baclofen"
+
+
+def test_reviewed_scope_coverage_is_deterministic_and_fail_closed():
+    scope = {
+        "index_event": "baclofen",
+        "criterion_domains": {"baclofen": "Drug"},
+        "entry_limit": "First",
+        "prior_observation": 365,
+        "index_day_boundary": "included",
+        "windows": "none",
+        "exit_strategy": "observation",
+    }
+    requirements = [
+        {"id": "index", "text": "Baclofen is the index event.", "kind": "index_event", "parameters": {"term": "baclofen"}},
+        {"id": "route", "text": "Require oral administration.", "kind": "route", "parameters": {"route": "oral"}},
+    ]
+    result = StudyAgent().run_phenotype_make_computable_flow(
+        "New users of oral baclofen.", confirmed_scope=True, scope=scope,
+        reviewed_requirements=requirements, coverage_policy="require_complete",
+    )
+    assert result["status"] == "needs_additional_authoring"
+    assert result["scope_coverage"]["results"][0]["status"] == "covered"
+    assert result["scope_coverage"]["results"][1]["status"] == "requires_additional_authoring"
 
 
 def test_scope_draft_omits_non_vocabulary_clinical_phrase():

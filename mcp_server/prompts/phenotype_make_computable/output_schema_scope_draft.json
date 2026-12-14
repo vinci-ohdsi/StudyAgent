@@ -17,6 +17,8 @@
     "visit_term": {"type": "string", "maxLength": 300},
     "visit_domain": {"const": "Visit"},
     "exit_strategy": {"const": "observation"},
+    "implemented_requirements": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": 12},
+    "additional_authoring_requirements": {"type": "array", "items": {"type": "string", "maxLength": 500}, "maxItems": 12},
     "rationale": {"type": "string", "maxLength": 1600},
     "warnings": {"type": "array", "items": {"type": "string"}, "maxItems": 8}
   }

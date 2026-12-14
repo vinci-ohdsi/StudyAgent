@@ -31,6 +31,7 @@ from study_agent_core.models import (
     PhenotypeRecommendationsInput,
     PhenotypeMakeComputableInput,
     PhenotypeMakeComputableProposal,
+    PhenotypeScopeRequirement,
     PhenotypeScopeDraft,
     PhenotypeConceptTermProposal,
 )
@@ -4288,6 +4289,44 @@ class StudyAgent(PhenotypeRecommendationMixin):
             "diagnostics": self._llm_diagnostics(result),
         }
 
+    @staticmethod
+    def evaluate_phenotype_scope_coverage(narrative_statement: str, scope: Dict[str, Any], requirements: List[PhenotypeScopeRequirement]) -> Dict[str, Any]:
+        """Deterministically compare reviewed requirements with guided-Capr v1 scope."""
+        results: List[Dict[str, Any]] = []
+        for requirement in requirements:
+            params = requirement.parameters
+            kind = requirement.kind
+            status = "requires_additional_authoring"
+            evidence: Dict[str, Any] = {}
+            if kind == "index_event":
+                expected = str(params.get("term") or "").strip().casefold()
+                actual = str(scope.get("index_event") or "").strip().casefold()
+                if expected and expected == actual:
+                    status, evidence = "covered", {"scope_field": "index_event", "value": scope.get("index_event")}
+            elif kind == "domain":
+                expected = str(params.get("domain") or "").strip()
+                actual = str((scope.get("criterion_domains") or {}).get(scope.get("index_event")) or "").strip()
+                if expected and expected == actual:
+                    status, evidence = "covered", {"scope_field": "criterion_domains", "value": actual}
+            elif kind == "entry_limit" and params.get("value") == scope.get("entry_limit"):
+                status, evidence = "covered", {"scope_field": "entry_limit", "value": scope.get("entry_limit")}
+            elif kind == "prior_observation" and params.get("days") == scope.get("prior_observation"):
+                status, evidence = "covered", {"scope_field": "prior_observation", "value": scope.get("prior_observation")}
+            elif kind == "exit_strategy" and params.get("value") == scope.get("exit_strategy"):
+                status, evidence = "covered", {"scope_field": "exit_strategy", "value": scope.get("exit_strategy")}
+            elif kind == "supporting_condition" and scope.get("supporting_condition_occurrence"):
+                status, evidence = "covered", {"scope_field": "supporting_condition_occurrence"}
+            elif kind == "visit_overlap" and bool(scope.get("visit_overlap")):
+                status, evidence = "covered", {"scope_field": "visit_overlap", "value": True}
+            results.append({"id": requirement.id, "text": requirement.text, "kind": kind, "status": status, "evidence": evidence})
+        return {
+            "schema_version": 1,
+            "authoring_profile": {"id": "guided_capr", "version": 1},
+            "narrative_statement": narrative_statement,
+            "results": results,
+            "complete": bool(results) and all(item["status"] == "covered" for item in results),
+        }
+
     def run_phenotype_make_computable_flow(
         self,
         narrative_statement: str,
@@ -4299,9 +4338,11 @@ class StudyAgent(PhenotypeRecommendationMixin):
         review_delivery: str = "auto",
         candidate_limit: int = 20,
         scope_draft: bool = False,
+        reviewed_requirements: Optional[List[Dict[str, Any]]] = None,
+        coverage_policy: str = "not_assessed",
     ) -> Dict[str, Any]:
         try:
-            request = PhenotypeMakeComputableInput(narrative_statement=narrative_statement, confirmed_scope=confirmed_scope, scope=scope or {}, concept_review_mode=concept_review_mode, concept_build_mode=concept_build_mode, review_delivery=review_delivery, candidate_limit=candidate_limit, concept_sets=concept_sets or [], scope_draft=scope_draft)
+            request = PhenotypeMakeComputableInput(narrative_statement=narrative_statement, confirmed_scope=confirmed_scope, scope=scope or {}, concept_review_mode=concept_review_mode, concept_build_mode=concept_build_mode, review_delivery=review_delivery, candidate_limit=candidate_limit, concept_sets=concept_sets or [], scope_draft=scope_draft, reviewed_requirements=reviewed_requirements or [], coverage_policy=coverage_policy)
         except ValidationError as exc:
             errors = exc.errors(include_url=False, include_context=False, include_input=False)
             concept_set_errors = [error for error in errors if error.get("loc", (None,))[0] == "concept_sets"]
@@ -4337,6 +4378,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
         missing = [key for key in required_scope if scope_data.get(key) in (None, "", [], {})]
         if not request.confirmed_scope or missing:
             return {"status": "needs_clarification", "narrative_statement": narrative, "required_scope_fields": required_scope, "missing_scope_fields": missing, "questions": ["Confirm the index event and whether it is the first qualifying event or first raw event.", "Confirm the OMOP domain for every clinical criterion.", "Confirm entry-event limit, observation/washout, index-day boundaries, temporal windows, and exit strategy."], "concept_review_mode": request.concept_review_mode}
+        if request.coverage_policy == "require_complete":
+            coverage = self.evaluate_phenotype_scope_coverage(narrative, scope_data, request.reviewed_requirements)
+            if not coverage["complete"]:
+                return {"status": "needs_additional_authoring", "narrative_statement": narrative, "scope": scope_data, "scope_coverage": coverage, "message": "The reviewed requirement ledger is not completely covered by guided Capr. Continue through Atlas authoring or R-based Capr development."}
         if scope_data.get("visit_overlap") and scope_data.get("visit_overlap_mode") not in {"entry", "attrition"}:
             return {
                 "status": "needs_clarification",
