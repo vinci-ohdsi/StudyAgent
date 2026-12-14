@@ -4348,9 +4348,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
         candidate_limit: int = 20,
         scope_draft: bool = False,
         reviewed_requirements: Optional[List[Dict[str, Any]]] = None,
+        coverage_preflight: bool = False,
     ) -> Dict[str, Any]:
         try:
-            request = PhenotypeMakeComputableInput(narrative_statement=narrative_statement, confirmed_scope=confirmed_scope, scope=scope or {}, concept_review_mode=concept_review_mode, concept_build_mode=concept_build_mode, review_delivery=review_delivery, candidate_limit=candidate_limit, concept_sets=concept_sets or [], scope_draft=scope_draft, reviewed_requirements=reviewed_requirements or [])
+            request = PhenotypeMakeComputableInput(narrative_statement=narrative_statement, confirmed_scope=confirmed_scope, scope=scope or {}, concept_review_mode=concept_review_mode, concept_build_mode=concept_build_mode, review_delivery=review_delivery, candidate_limit=candidate_limit, concept_sets=concept_sets or [], scope_draft=scope_draft, reviewed_requirements=reviewed_requirements or [], coverage_preflight=coverage_preflight)
         except ValidationError as exc:
             errors = exc.errors(include_url=False, include_context=False, include_input=False)
             concept_set_errors = [error for error in errors if error.get("loc", (None,))[0] == "concept_sets"]
@@ -4396,6 +4397,14 @@ class StudyAgent(PhenotypeRecommendationMixin):
         coverage = self.evaluate_phenotype_scope_coverage(narrative, scope_data, request.reviewed_requirements)
         if not coverage["complete"]:
             return {"status": "needs_additional_authoring", "narrative_statement": narrative, "scope": scope_data, "scope_coverage": coverage, "message": "The reviewed requirement ledger is not completely covered by guided Capr. Continue through Atlas authoring or R-based Capr development."}
+        if request.coverage_preflight:
+            return {
+                "status": "scope_coverage_ready",
+                "narrative_statement": narrative,
+                "scope": scope_data,
+                "scope_coverage": coverage,
+                "message": "Review and approve this exact scope coverage contract before concept retrieval.",
+            }
         if scope_data.get("visit_overlap") and scope_data.get("visit_overlap_mode") not in {"entry", "attrition"}:
             return {
                 "status": "needs_clarification",

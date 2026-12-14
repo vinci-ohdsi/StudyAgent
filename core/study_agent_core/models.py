@@ -461,6 +461,32 @@ class PhenotypeScopeRequirement(BaseModel):
     ]
     parameters: Dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def require_deterministic_parameters(self) -> "PhenotypeScopeRequirement":
+        required_parameter = {
+            "index_event": "term",
+            "domain": "domain",
+            "entry_limit": "value",
+            "prior_observation": "days",
+            "exit_strategy": "value",
+        }.get(self.kind)
+        if required_parameter and self.parameters.get(required_parameter) in (None, ""):
+            raise ValueError(f"scope_requirement_missing_parameter:{required_parameter}")
+        return self
+
+
+class PhenotypeScopeOpenQuestion(BaseModel):
+    """An unresolved scope choice; it is never a coverage constraint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=500)
+    field: Literal[
+        "index_event", "domain", "entry_limit", "prior_observation",
+        "vocabulary_restriction", "supporting_condition", "visit_overlap", "other",
+    ]
+
 
 class PhenotypeReviewedConceptItem(BaseModel):
     """One user-reviewed vocabulary item and its inclusion policy."""
@@ -576,9 +602,10 @@ class PhenotypeScopeDraft(BaseModel):
     visit_term: Optional[str] = Field(default=None, max_length=300)
     visit_domain: Optional[Literal["Visit"]] = None
     exit_strategy: Optional[Literal["observation"]] = None
-    # Advisory extraction only. The R shell persists these records and asks the
-    # user to explicitly accept them before they become the reviewed ledger.
-    proposed_requirements: List[PhenotypeScopeRequirement] = Field(default_factory=list, max_length=50)
+    # Advisory extraction only. The shell turns constraints into a final,
+    # post-checklist reviewed contract; questions never become constraints.
+    proposed_constraints: List[PhenotypeScopeRequirement] = Field(default_factory=list, max_length=50)
+    open_questions: List[PhenotypeScopeOpenQuestion] = Field(default_factory=list, max_length=20)
     # Clarification explanations can need to distinguish several possible OMOP
     # domains. Keep them bounded but do not reject an otherwise safe response
     # merely because that explanation is detailed.
@@ -641,5 +668,6 @@ class PhenotypeMakeComputableInput(BaseModel):
     candidate_limit: int = Field(default=20, ge=1, le=500)
     concept_sets: List[PhenotypeReviewedConceptSet] = Field(default_factory=list)
     reviewed_requirements: List[PhenotypeScopeRequirement] = Field(default_factory=list, max_length=50)
+    coverage_preflight: bool = False
     # Advisory only: becomes editable checklist defaults, never a confirmed scope.
     scope_draft: bool = False

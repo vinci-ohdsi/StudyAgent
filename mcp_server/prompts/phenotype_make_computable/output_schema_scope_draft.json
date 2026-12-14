@@ -17,7 +17,7 @@
     "visit_term": {"type": "string", "maxLength": 300},
     "visit_domain": {"const": "Visit"},
     "exit_strategy": {"const": "observation"},
-    "proposed_requirements": {
+    "proposed_constraints": {
       "type": "array",
       "maxItems": 50,
       "items": {
@@ -29,6 +29,20 @@
           "text": {"type": "string", "minLength": 1, "maxLength": 500},
           "kind": {"enum": ["index_event", "domain", "entry_limit", "prior_observation", "exit_strategy", "supporting_condition", "visit_overlap", "temporal_logic", "route", "other"]},
           "parameters": {"type": "object"}
+        }
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "field"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 80},
+          "text": {"type": "string", "minLength": 1, "maxLength": 500},
+          "field": {"enum": ["index_event", "domain", "entry_limit", "prior_observation", "vocabulary_restriction", "supporting_condition", "visit_overlap", "other"]}
         }
       }
     },
