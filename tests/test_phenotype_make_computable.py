@@ -219,6 +219,29 @@ def test_scope_draft_normalizes_db_drug_timing_prose_and_exposes_capabilities():
     assert '"search_term_style": "concise_clinical_term"' in prompts[0]
 
 
+def test_supported_scope_draft_defaults_the_fixed_guided_exit_strategy():
+    agent = StudyAgent(mcp_client=_Mcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(
+        status="ok",
+        parsed_content={
+            "status": "supported",
+            "pattern": "single_direct_entry",
+            "index_event": "Baclofen",
+            "domain": "Drug",
+            "entry_limit": "First",
+            "prior_observation_days": 0,
+            "proposed_requirements": [
+                {"id": "index", "text": "Baclofen is the index event.", "kind": "index_event", "parameters": {"term": "Baclofen"}},
+            ],
+            "rationale": "One direct drug entry.",
+            "warnings": [],
+        },
+    )
+    result = agent.run_phenotype_make_computable_flow("Incident users of baclofen.", scope_draft=True)
+    assert result["scope_draft"]["exit_strategy"] == "observation"
+    assert "fixed guided exit strategy" in result["scope_draft"]["warnings"][-1]
+
+
 def test_db_drug_term_normalization_keeps_only_the_searchable_clinical_entity():
     assert StudyAgent._normalize_db_drug_index_term("New prescription for oral baclofen") == "baclofen"
 

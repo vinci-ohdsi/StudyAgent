@@ -4250,7 +4250,16 @@ class StudyAgent(PhenotypeRecommendationMixin):
         if result.status != "ok":
             return {"status": "unavailable", "error": "scope_draft_unavailable", "diagnostics": self._llm_diagnostics(result)}
         try:
-            scope_draft = PhenotypeScopeDraft.model_validate(result.parsed_content).model_dump(exclude_none=True)
+            draft_payload = dict(result.parsed_content or {})
+            # Guided Capr has one deterministic exit behavior.  A supported
+            # draft that omits this fixed profile field must not discard an
+            # otherwise valid proposed requirement ledger.
+            if draft_payload.get("status") == "supported" and not draft_payload.get("exit_strategy"):
+                draft_payload["exit_strategy"] = "observation"
+                draft_payload.setdefault("warnings", []).append(
+                    "The fixed guided exit strategy was set to observation."
+                )
+            scope_draft = PhenotypeScopeDraft.model_validate(draft_payload).model_dump(exclude_none=True)
         except ValidationError as exc:
             return {
                 "status": "unavailable",
