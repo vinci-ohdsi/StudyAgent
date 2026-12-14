@@ -203,6 +203,10 @@ def test_scope_draft_normalizes_db_drug_timing_prose_and_exposes_capabilities():
     assert '"search_term_style": "concise_clinical_term"' in prompts[0]
 
 
+def test_db_drug_term_normalization_keeps_only_the_searchable_clinical_entity():
+    assert StudyAgent._normalize_db_drug_index_term("New prescription for oral baclofen") == "baclofen"
+
+
 def test_scope_draft_omits_non_vocabulary_clinical_phrase():
     agent = StudyAgent(mcp_client=_Mcp())
     agent._call_llm = lambda prompt, required_keys: LLMCallResult(

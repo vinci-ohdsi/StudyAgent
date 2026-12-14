@@ -814,7 +814,11 @@ class StudyAgent(PhenotypeRecommendationMixin):
             elif any(cue in {"ed", "emergency"} for cue in care_setting_cues_list):
                 effective["care_setting"] = "ed"
 
-        if any(phrase in text for phrase in ("medication-based", "drug-based", "based on medication", "based on medications", "based on a medication", "based on drug", "based on drugs")):
+        if any(phrase in text for phrase in (
+            "medication-based", "drug-based", "based on medication", "based on medications",
+            "based on a medication", "based on drug", "based on drugs", "new prescription",
+            "first prescription", "new dispensing", "first dispensing",
+        )):
             effective["phenotype_role"] = "medication_based"
         if any(phrase in text for phrase in ("outpatient", "ambulatory", "clinic", "office visit")):
             effective["care_setting"] = "outpatient"
@@ -4199,7 +4203,12 @@ class StudyAgent(PhenotypeRecommendationMixin):
         for pattern in patterns:
             simplified = re.sub(pattern, "", term, flags=re.IGNORECASE).strip(" -,:;")
             if simplified and simplified != term:
-                return simplified
+                term = simplified
+                break
+        route_pattern = r"^(?:oral|topical|intravenous|intramuscular|subcutaneous|inhaled|inhalation|nasal|ophthalmic|otic|rectal|vaginal)\s+"
+        simplified = re.sub(route_pattern, "", term, flags=re.IGNORECASE).strip(" -,:;")
+        if simplified:
+            return simplified
         return term
 
     def _run_phenotype_scope_draft(self, narrative: str) -> Dict[str, Any]:

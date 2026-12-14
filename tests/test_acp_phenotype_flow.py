@@ -71,6 +71,15 @@ class StubMCPClient:
         raise ValueError(f"unexpected tool {name}")
 
 
+def test_prescription_wording_enables_medication_relevance_gate_without_llm_role():
+    facets = StudyAgent()._effective_intent_facets(
+        study_intent="Adults aged 65 years and older with a new prescription for oral baclofen.",
+        intent_facets={"phenotype_role": "unknown"},
+    )
+
+    assert facets["phenotype_role"] == "medication_based"
+
+
 @pytest.mark.acp
 def test_acp_flow_candidate_limit(monkeypatch):
     llm_calls = []
