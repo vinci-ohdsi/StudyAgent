@@ -27,8 +27,10 @@
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 80},
           "text": {"type": "string", "minLength": 1, "maxLength": 500},
-          "kind": {"enum": ["index_event", "domain", "entry_limit", "prior_observation", "exit_strategy", "supporting_condition", "visit_overlap", "temporal_logic", "route", "other"]},
-          "parameters": {"type": "object"}
+          "kind": {"type": "string", "minLength": 1, "maxLength": 80},
+          "parameters": {"type": "object"},
+          "disposition": {"type": "string"},
+          "disposition_reason": {"type": "string", "maxLength": 500}
         }
       }
     },

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "dispositions": {
+    "scope_logic": {
+      "description": "A requirement for the cohort definition or its timing.",
+      "consequence": "Checked against the confirmed scope before concept review."
+    },
+    "concept_review": {
+      "description": "Clinical content to consider when reviewing candidate concepts.",
+      "consequence": "Presented during concept-set review; the user chooses the concepts and their policies."
+    },
+    "needs_clarification": {
+      "description": "An item whose intended handling is unresolved.",
+      "consequence": "Must be clarified before the guided workflow proceeds."
+    }
+  }
+}

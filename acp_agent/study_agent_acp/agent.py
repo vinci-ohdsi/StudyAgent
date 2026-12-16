@@ -4228,6 +4228,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
         bundle_payload = bundle.get("full_result") or {}
         if bundle.get("status") != "ok" or bundle_payload.get("error"):
             return {"status": "unavailable", "error": "scope_draft_prompt_bundle_failed", "details": bundle}
+        dispositions = bundle_payload.get("scope_dispositions", {}).get("dispositions", {})
+        profile = bundle_payload.get("scope_coverage_profile", {})
+        if not dispositions or not profile.get("constraint_kinds") or not profile.get("profile"):
+            return {"status": "unavailable", "error": "scope_catalog_unavailable"}
         capability_result = self.call_tool("vocab_search_capabilities", {})
         vocabulary_search_capabilities = (
             capability_result.get("full_result") or {}
@@ -4242,6 +4246,8 @@ class StudyAgent(PhenotypeRecommendationMixin):
             {
                 "narrative_statement": narrative,
                 "vocabulary_search_capabilities": vocabulary_search_capabilities,
+                "scope_dispositions": bundle_payload.get("scope_dispositions", {}),
+                "scope_coverage_profile": bundle_payload.get("scope_coverage_profile", {}),
             },
             max_kb=8,
         )
@@ -4267,6 +4273,15 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 "scope_draft_errors": exc.errors(include_url=False, include_context=False, include_input=False),
                 "diagnostics": self._llm_diagnostics(result),
             }
+        for item in scope_draft.get("proposed_constraints", []):
+            if item.get("disposition") not in dispositions:
+                item["disposition"] = "needs_clarification"
+            spec = profile["constraint_kinds"].get(item.get("kind"))
+            if spec is None:
+                return {"status": "unavailable", "error": "scope_draft_unknown_constraint_kind"}
+            required_parameter = spec.get("required_parameter")
+            if item.get("disposition") == "scope_logic" and required_parameter and item.get("parameters", {}).get(required_parameter) in (None, ""):
+                return {"status": "unavailable", "error": "scope_draft_missing_constraint_parameter"}
         if (
             vocabulary_search_capabilities.get("provider") == "db"
             and scope_draft.get("domain") == "Drug"
@@ -4293,20 +4308,27 @@ class StudyAgent(PhenotypeRecommendationMixin):
             "status": "needs_clarification",
             "narrative_statement": narrative,
             "scope_draft": scope_draft,
+            "scope_dispositions": bundle_payload.get("scope_dispositions", {}),
+            "scope_coverage_profile": bundle_payload.get("scope_coverage_profile", {}),
             "vocabulary_search_capabilities": vocabulary_search_capabilities,
             "questions": ["Review every scope value. This advisory draft does not confirm scope or select concepts."],
             "diagnostics": self._llm_diagnostics(result),
         }
 
     @staticmethod
-    def evaluate_phenotype_scope_coverage(narrative_statement: str, scope: Dict[str, Any], requirements: List[PhenotypeScopeRequirement]) -> Dict[str, Any]:
+    def evaluate_phenotype_scope_coverage(narrative_statement: str, scope: Dict[str, Any], requirements: List[PhenotypeScopeRequirement], profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Deterministically compare reviewed requirements with guided-Capr v1 scope."""
         results: List[Dict[str, Any]] = []
         for requirement in requirements:
             params = requirement.parameters
             kind = requirement.kind
+            if profile is not None:
+                kind = (profile.get("constraint_kinds", {}).get(kind) or {}).get("evaluator")
             status = "requires_additional_authoring"
             evidence: Dict[str, Any] = {}
+            if requirement.disposition == "concept_review":
+                results.append({"id": requirement.id, "text": requirement.text, "kind": requirement.kind, "disposition": requirement.disposition, "status": "concept_review", "evidence": {}})
+                continue
             if kind == "index_event":
                 expected = str(params.get("term") or "").strip().casefold()
                 actual = str(scope.get("index_event") or "").strip().casefold()
@@ -4327,13 +4349,13 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 status, evidence = "covered", {"scope_field": "supporting_condition_occurrence"}
             elif kind == "visit_overlap" and bool(scope.get("visit_overlap")):
                 status, evidence = "covered", {"scope_field": "visit_overlap", "value": True}
-            results.append({"id": requirement.id, "text": requirement.text, "kind": kind, "status": status, "evidence": evidence})
+            results.append({"id": requirement.id, "text": requirement.text, "kind": requirement.kind, "disposition": requirement.disposition, "status": status, "evidence": evidence})
         return {
             "schema_version": 1,
-            "authoring_profile": {"id": "guided_capr", "version": 1},
+            "authoring_profile": (profile or {}).get("profile", {"id": "guided_capr", "version": 1}),
             "narrative_statement": narrative_statement,
             "results": results,
-            "complete": bool(results) and all(item["status"] == "covered" for item in results),
+            "complete": bool(results) and all(item["status"] in {"covered", "concept_review"} for item in results),
         }
 
     def run_phenotype_make_computable_flow(
@@ -4394,7 +4416,33 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 "narrative_statement": narrative,
                 "questions": ["Review and explicitly approve a requirements ledger before requesting guided Capr emission."],
             }
-        coverage = self.evaluate_phenotype_scope_coverage(narrative, scope_data, request.reviewed_requirements)
+        profile = None
+        if self._mcp_client is None:
+            return {"status": "unavailable", "error": "scope_catalog_unavailable"}
+        if self._mcp_client is not None:
+            catalog_response = self.call_tool("phenotype_make_computable_prompt_bundle", {})
+            catalog = catalog_response.get("full_result") or {}
+            profile = catalog.get("scope_coverage_profile") or {}
+            dispositions = (catalog.get("scope_dispositions") or {}).get("dispositions") or {}
+            known_evaluators = {"index_event", "domain", "entry_limit", "prior_observation", "exit_strategy", "supporting_condition", "visit_overlap"}
+            kinds = profile.get("constraint_kinds") or {}
+            if (catalog_response.get("status") != "ok" or not kinds or not profile.get("profile")
+                    or not dispositions or any(spec.get("evaluator") not in known_evaluators | {None} for spec in kinds.values())):
+                return {"status": "unavailable", "error": "scope_catalog_invalid"}
+            for item in request.reviewed_requirements:
+                spec = kinds.get(item.kind)
+                if spec is None or item.disposition not in dispositions:
+                    return {"status": "needs_clarification", "clarification_type": "invalid_scope_disposition"}
+                required_parameter = spec.get("required_parameter")
+                if item.disposition == "scope_logic" and required_parameter and item.parameters.get(required_parameter) in (None, ""):
+                    return {"status": "needs_clarification", "clarification_type": "invalid_scope_requirement"}
+        if any(item.disposition not in {"scope_logic", "concept_review"} for item in request.reviewed_requirements):
+            return {
+                "status": "needs_clarification",
+                "clarification_type": "disposition_review_required",
+                "questions": ["Resolve every unclear disposition before continuing."],
+            }
+        coverage = self.evaluate_phenotype_scope_coverage(narrative, scope_data, request.reviewed_requirements, profile)
         if not coverage["complete"]:
             return {"status": "needs_additional_authoring", "narrative_statement": narrative, "scope": scope_data, "scope_coverage": coverage, "message": "The reviewed requirement ledger is not completely covered by guided Capr. Continue through Atlas authoring or R-based Capr development."}
         if request.coverage_preflight:

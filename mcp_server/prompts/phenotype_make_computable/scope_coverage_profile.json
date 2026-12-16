@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "profile": {"id": "guided_capr", "version": 1},
+  "constraint_kinds": {
+    "index_event": {"required_parameter": "term", "evaluator": "index_event"},
+    "domain": {"required_parameter": "domain", "evaluator": "domain"},
+    "entry_limit": {"required_parameter": "value", "evaluator": "entry_limit"},
+    "prior_observation": {"required_parameter": "days", "evaluator": "prior_observation"},
+    "exit_strategy": {"required_parameter": "value", "evaluator": "exit_strategy"},
+    "supporting_condition": {"evaluator": "supporting_condition"},
+    "visit_overlap": {"evaluator": "visit_overlap"},
+    "temporal_logic": {"evaluator": null},
+    "route": {"evaluator": null},
+    "other": {"evaluator": null}
+  }
+}

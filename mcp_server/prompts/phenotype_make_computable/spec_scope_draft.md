@@ -1,5 +1,7 @@
 Return exactly one JSON object matching the schema. Keep `rationale` concise while clearly identifying why no single direct index can be proposed.
 
+For each proposed constraint, use the provided scope disposition catalog to propose a disposition and a brief disposition_reason. Clinical concept-selection boundaries can be proposed for concept review; temporal and cohort logic must remain scope logic. If uncertain, propose needs_clarification. These proposals require explicit human review.
+
 Populate `proposed_constraints` only with clinical or temporal constraints explicitly stated in the narrative. Each record needs a stable short `id`, precise `text`, a `kind`, and required machine-readable `parameters`. Use these exact JSON object shapes: `{"term": "Baclofen"}` for `index_event`; `{"domain": "Drug"}` for `domain`; `{"value": "First"}` for `entry_limit`; `{"value": "observation"}` for `exit_strategy`; and `{"days": 365}` for `prior_observation`. Do not use dotted parameter names such as `index_event.term`. Do not turn uncertainty, alternatives, missing information, or a request for the user to choose a value into a constraint. Put those items in `open_questions` with the relevant scope `field`. The service evaluates only the user-reviewed constraints deterministically after scope confirmation. Do not choose concepts or author it.
 
 Return `status: "supported"` only for one of three bounded patterns:

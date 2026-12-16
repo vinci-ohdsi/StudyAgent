@@ -260,7 +260,7 @@ def test_reviewed_scope_coverage_is_deterministic_and_fail_closed():
         {"id": "index", "text": "Baclofen is the index event.", "kind": "index_event", "parameters": {"term": "baclofen"}},
         {"id": "route", "text": "Require oral administration.", "kind": "route", "parameters": {"route": "oral"}},
     ]
-    result = StudyAgent().run_phenotype_make_computable_flow(
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow(
         "New users of oral baclofen.", confirmed_scope=True, scope=scope,
         reviewed_requirements=requirements,
     )
@@ -279,7 +279,7 @@ def test_coverage_preflight_returns_coverage_without_retrieving_concepts():
         "windows": "none",
         "exit_strategy": "observation",
     }
-    result = StudyAgent().run_phenotype_make_computable_flow(
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow(
         "New users of baclofen.", confirmed_scope=True, scope=scope,
         reviewed_requirements=[{
             "id": "index", "text": "Baclofen is the index event.",
@@ -289,6 +289,45 @@ def test_coverage_preflight_returns_coverage_without_retrieving_concepts():
     )
     assert result["status"] == "scope_coverage_ready"
     assert result["scope_coverage"]["complete"] is True
+
+
+def test_concept_review_disposition_does_not_remove_temporal_block():
+    scope = {"index_event": "GI bleed", "criterion_domains": {"GI bleed": "Condition"},
+             "entry_limit": "All", "prior_observation": 0, "index_day_boundary": "included",
+             "windows": "none", "exit_strategy": "observation"}
+    requirements = [
+        {"id": "site", "text": "Review upper and lower GI bleeding concepts.", "kind": "other", "disposition": "concept_review"},
+        {"id": "timing", "text": "After exposure.", "kind": "temporal_logic", "disposition": "scope_logic"},
+    ]
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow(
+        "GI bleed after exposure", confirmed_scope=True, scope=scope,
+        reviewed_requirements=requirements, coverage_preflight=True,
+    )
+    assert result["status"] == "needs_additional_authoring"
+    assert [item["status"] for item in result["scope_coverage"]["results"]] == ["concept_review", "requires_additional_authoring"]
+
+
+def test_coverage_rejects_a_profile_with_unknown_evaluator():
+    class InvalidCatalogMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "phenotype_make_computable_prompt_bundle":
+                bundle = dict(_load_bundle())
+                profile = dict(bundle["scope_coverage_profile"])
+                profile["constraint_kinds"] = {"index_event": {"evaluator": "invented"}}
+                bundle["scope_coverage_profile"] = profile
+                return bundle
+            return super().call_tool(name, arguments)
+
+    scope = {"index_event": "GI bleed", "criterion_domains": {"GI bleed": "Condition"},
+             "entry_limit": "All", "prior_observation": 0, "index_day_boundary": "included",
+             "windows": "none", "exit_strategy": "observation"}
+    result = StudyAgent(mcp_client=InvalidCatalogMcp()).run_phenotype_make_computable_flow(
+        "GI bleed", confirmed_scope=True, scope=scope,
+        reviewed_requirements=[{"id": "index", "text": "GI bleed", "kind": "index_event", "parameters": {"term": "GI bleed"}}],
+        coverage_preflight=True,
+    )
+    assert result["status"] == "unavailable"
+    assert result["error"] == "scope_catalog_invalid"
 
 
 def test_scope_constraint_normalizes_dotted_parameter_keys_from_scope_draft():

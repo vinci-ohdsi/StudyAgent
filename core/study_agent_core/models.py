@@ -455,11 +455,10 @@ class PhenotypeScopeRequirement(BaseModel):
 
     id: str = Field(min_length=1, max_length=80)
     text: str = Field(min_length=1, max_length=500)
-    kind: Literal[
-        "index_event", "domain", "entry_limit", "prior_observation", "exit_strategy",
-        "supporting_condition", "visit_overlap", "temporal_logic", "route", "other",
-    ]
+    kind: str = Field(min_length=1, max_length=80)
     parameters: Dict[str, Any] = Field(default_factory=dict)
+    disposition: str = "scope_logic"
+    disposition_reason: str = Field(default="", max_length=500)
 
     @model_validator(mode="before")
     @classmethod
@@ -470,31 +469,14 @@ class PhenotypeScopeRequirement(BaseModel):
         normalized = dict(value)
         parameters = dict(normalized.get("parameters") or {})
         kind = str(normalized.get("kind") or "")
-        expected = {
-            "index_event": "term",
-            "domain": "domain",
-            "entry_limit": "value",
-            "prior_observation": "days",
-            "exit_strategy": "value",
-        }.get(kind)
-        dotted_key = f"{kind}.{expected}" if expected else ""
-        if expected and expected not in parameters and dotted_key in parameters:
-            parameters[expected] = parameters.pop(dotted_key)
+        prefix = f"{kind}."
+        for key in list(parameters):
+            if key.startswith(prefix) and "." not in key[len(prefix):]:
+                plain_key = key[len(prefix):]
+                if plain_key and plain_key not in parameters:
+                    parameters[plain_key] = parameters.pop(key)
         normalized["parameters"] = parameters
         return normalized
-
-    @model_validator(mode="after")
-    def require_deterministic_parameters(self) -> "PhenotypeScopeRequirement":
-        required_parameter = {
-            "index_event": "term",
-            "domain": "domain",
-            "entry_limit": "value",
-            "prior_observation": "days",
-            "exit_strategy": "value",
-        }.get(self.kind)
-        if required_parameter and self.parameters.get(required_parameter) in (None, ""):
-            raise ValueError(f"scope_requirement_missing_parameter:{required_parameter}")
-        return self
 
 
 class PhenotypeScopeOpenQuestion(BaseModel):
