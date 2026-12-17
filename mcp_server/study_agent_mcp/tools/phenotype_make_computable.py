@@ -45,6 +45,9 @@ def _load_bundle() -> Dict[str, Any]:
         "concept_terms_schema": _load_json(os.path.join(base, "output_schema_concept_terms.json")),
         "capr_reference": _load_text(os.path.join(base, "CAPR_REFERENCE.md")),
     }
+    constraint_properties = payload["scope_draft_schema"]["properties"]["proposed_constraints"]["items"]["properties"]
+    constraint_properties["kind"]["enum"] = list(payload["scope_coverage_profile"]["constraint_kinds"])
+    constraint_properties["disposition"]["enum"] = list(payload["scope_dispositions"]["dispositions"])
     _CACHE["bundle"] = payload
     return payload
 

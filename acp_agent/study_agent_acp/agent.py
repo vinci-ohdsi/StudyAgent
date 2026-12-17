@@ -4278,10 +4278,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 item["disposition"] = "needs_clarification"
             spec = profile["constraint_kinds"].get(item.get("kind"))
             if spec is None:
-                return {"status": "unavailable", "error": "scope_draft_unknown_constraint_kind"}
+                return {"status": "unavailable", "error": "scope_draft_unknown_constraint_kind", "invalid_constraint": item, "allowed_kinds": list(profile["constraint_kinds"]), "diagnostics": self._llm_diagnostics(result)}
             required_parameter = spec.get("required_parameter")
             if item.get("disposition") == "scope_logic" and required_parameter and item.get("parameters", {}).get(required_parameter) in (None, ""):
-                return {"status": "unavailable", "error": "scope_draft_missing_constraint_parameter"}
+                return {"status": "unavailable", "error": "scope_draft_missing_constraint_parameter", "invalid_constraint": item, "required_parameter": required_parameter, "diagnostics": self._llm_diagnostics(result)}
         if (
             vocabulary_search_capabilities.get("provider") == "db"
             and scope_draft.get("domain") == "Drug"

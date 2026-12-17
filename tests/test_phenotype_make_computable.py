@@ -122,6 +122,22 @@ def test_scope_draft_is_advisory_and_never_retrieves_or_emits():
     assert "capr" not in result
 
 
+def test_scope_draft_schema_uses_catalogs_and_unknown_kind_has_diagnostics():
+    bundle = _load_bundle()
+    fields = bundle["scope_draft_schema"]["properties"]["proposed_constraints"]["items"]["properties"]
+    assert set(fields["kind"]["enum"]) == set(bundle["scope_coverage_profile"]["constraint_kinds"])
+    assert set(fields["disposition"]["enum"]) == set(bundle["scope_dispositions"]["dispositions"])
+    agent = StudyAgent(mcp_client=_Mcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(
+        status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review.", "warnings": [],
+            "proposed_constraints": [{"id": "entry", "text": "First entry", "kind": "scope_logic", "disposition": "scope_logic"}]})
+    result = agent.run_phenotype_make_computable_flow("New use of baclofen", scope_draft=True)
+    assert result["error"] == "scope_draft_unknown_constraint_kind"
+    assert result["invalid_constraint"]["kind"] == "scope_logic"
+    assert "entry_limit" in result["allowed_kinds"]
+    assert "diagnostics" in result
+
+
 def test_scope_draft_supports_condition_with_one_visit_without_overlap_mode():
     agent = StudyAgent(mcp_client=_Mcp())
     agent._call_llm = lambda prompt, required_keys: LLMCallResult(
