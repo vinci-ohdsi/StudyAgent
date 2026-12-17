@@ -4253,8 +4253,15 @@ class StudyAgent(PhenotypeRecommendationMixin):
         )
         with self._phenotype_make_computable_llm_lock:
             result = self._call_llm(prompt, required_keys=["status", "rationale", "warnings"])
+            first_attempt = result if result.status == "json_parse_failed" else None
+            if first_attempt is not None:
+                result = self._call_llm(prompt, required_keys=["status", "rationale", "warnings"])
         if result.status != "ok":
-            return {"status": "unavailable", "error": "scope_draft_unavailable", "diagnostics": self._llm_diagnostics(result)}
+            response = {"status": "unavailable", "error": "scope_draft_unavailable", "diagnostics": self._llm_diagnostics(result)}
+            if first_attempt is not None:
+                response["first_attempt_diagnostics"] = self._llm_diagnostics(first_attempt)
+                response["retry_attempted"] = True
+            return response
         try:
             draft_payload = dict(result.parsed_content or {})
             # Guided Capr has one deterministic exit behavior.  A supported
@@ -4313,6 +4320,8 @@ class StudyAgent(PhenotypeRecommendationMixin):
             "vocabulary_search_capabilities": vocabulary_search_capabilities,
             "questions": ["Review every scope value. This advisory draft does not confirm scope or select concepts."],
             "diagnostics": self._llm_diagnostics(result),
+            "first_attempt_diagnostics": self._llm_diagnostics(first_attempt) if first_attempt is not None else None,
+            "retry_attempted": first_attempt is not None,
         }
 
     @staticmethod

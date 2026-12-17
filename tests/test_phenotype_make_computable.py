@@ -122,6 +122,32 @@ def test_scope_draft_is_advisory_and_never_retrieves_or_emits():
     assert "capr" not in result
 
 
+def test_scope_draft_retries_incomplete_json_once_and_preserves_diagnostics():
+    agent = StudyAgent(mcp_client=_Mcp())
+    responses = iter([
+        LLMCallResult(status="json_parse_failed", error="json_parse_failed", content_text="{broken"),
+        LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review.", "warnings": []}),
+    ])
+    agent._call_llm = lambda prompt, required_keys: next(responses)
+    result = agent.run_phenotype_make_computable_flow("GI bleeding", scope_draft=True)
+    assert result["status"] == "needs_clarification"
+    assert result["retry_attempted"] is True
+    assert result["first_attempt_diagnostics"]["llm_status"] == "json_parse_failed"
+
+
+def test_scope_draft_stops_after_two_invalid_json_responses():
+    agent = StudyAgent(mcp_client=_Mcp())
+    calls = []
+    def invalid_response(prompt, required_keys):
+        calls.append(prompt)
+        return LLMCallResult(status="json_parse_failed", error="json_parse_failed")
+    agent._call_llm = invalid_response
+    result = agent.run_phenotype_make_computable_flow("GI bleeding", scope_draft=True)
+    assert len(calls) == 2
+    assert result["status"] == "unavailable"
+    assert result["retry_attempted"] is True
+
+
 def test_scope_draft_schema_uses_catalogs_and_unknown_kind_has_diagnostics():
     bundle = _load_bundle()
     fields = bundle["scope_draft_schema"]["properties"]["proposed_constraints"]["items"]["properties"]

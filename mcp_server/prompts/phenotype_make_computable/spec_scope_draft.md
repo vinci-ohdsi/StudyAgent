@@ -1,5 +1,7 @@
 Return exactly one JSON object matching the schema. Keep `rationale` concise while clearly identifying why no single direct index can be proposed.
 
+Keep the response compact so the complete JSON object fits within the available output limit. Use short, distinct constraint texts, disposition reasons, questions, and warnings; avoid repeating the same explanation across fields. Include every explicit requirement and any essential unresolved question. Never omit a requirement to shorten the response.
+
 For each proposed constraint, use the provided scope disposition catalog to propose a disposition and a brief disposition_reason. Clinical concept-selection boundaries can be proposed for concept review; temporal and cohort logic must remain scope logic. If uncertain, propose needs_clarification. These proposals require explicit human review.
 
 `kind` and `disposition` are different fields: `kind` identifies the requirement (for example, `entry_limit`), and `disposition` identifies its handling (for example, `scope_logic`). Use only values in the corresponding supplied catalogs. `First` selects the earliest qualifying event in available data; it alone does not establish new use or exclude prevalent users. Prior continuous observation alone does not establish an exposure-free lookback. Ask the reviewer to specify any needed exposure-free period; do not claim it is implemented unless the confirmed scope actually represents it.
