@@ -11,6 +11,7 @@
     "visit_overlap": {"evaluator": "visit_overlap"},
     "temporal_logic": {"evaluator": null},
     "route": {"evaluator": null},
-    "other": {"evaluator": null}
+    "other": {"evaluator": null},
+    "clinical_concept": {"evaluator": null}
   }
 }

@@ -4281,6 +4281,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
                     "The fixed guided exit strategy was set to observation."
                 )
             scope_draft = PhenotypeScopeDraft.model_validate(draft_payload).model_dump(exclude_none=True)
+            # Preserve absence: an omitted ledger is not evidence that the
+            # narrative contains no additional requirements.
+            if "proposed_constraints" not in draft_payload:
+                scope_draft.pop("proposed_constraints", None)
         except ValidationError as exc:
             return {
                 "status": "unavailable",
@@ -4344,7 +4348,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
             status = "requires_additional_authoring"
             evidence: Dict[str, Any] = {}
             if requirement.disposition == "concept_review":
-                results.append({"id": requirement.id, "text": requirement.text, "kind": requirement.kind, "disposition": requirement.disposition, "status": "concept_review", "evidence": {}})
+                # Only an explicitly typed clinical-content requirement may be
+                # carried to concept review. Untyped older ledgers fail closed.
+                status = "concept_review" if requirement.kind == "clinical_concept" else "requires_additional_authoring"
+                results.append({"id": requirement.id, "text": requirement.text, "kind": requirement.kind, "disposition": requirement.disposition, "status": status, "evidence": {}})
                 continue
             if kind == "index_event":
                 expected = str(params.get("term") or "").strip().casefold()
@@ -4362,10 +4369,30 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 status, evidence = "covered", {"scope_field": "prior_observation", "value": scope.get("prior_observation")}
             elif kind == "exit_strategy" and params.get("value") == scope.get("exit_strategy"):
                 status, evidence = "covered", {"scope_field": "exit_strategy", "value": scope.get("exit_strategy")}
-            elif kind == "supporting_condition" and scope.get("supporting_condition_occurrence"):
-                status, evidence = "covered", {"scope_field": "supporting_condition_occurrence"}
-            elif kind == "visit_overlap" and bool(scope.get("visit_overlap")):
-                status, evidence = "covered", {"scope_field": "visit_overlap", "value": True}
+            elif kind == "supporting_condition":
+                occurrence = scope.get("supporting_condition_occurrence") or {}
+                term = params.get("term")
+                allowed = {"term", "start_days", "end_days", "anchor"}
+                if (isinstance(term, str) and term.strip()
+                        and term.strip().casefold() == str(occurrence.get("concept_set") or "").strip().casefold()
+                        and set(params) <= allowed
+                        and all(occurrence.get(key) == value for key, value in params.items() if key != "term")):
+                    status, evidence = "covered", {"scope_field": "supporting_condition_occurrence"}
+            elif kind == "visit_overlap":
+                term = params.get("term")
+                domains = scope.get("criterion_domains") or {}
+                if (isinstance(term, str) and term.strip() and domains.get(term) == "Visit"
+                        and bool(scope.get("visit_overlap")) and set(params) <= {"term", "mode"}
+                        and ("mode" not in params or params["mode"] == scope.get("visit_overlap_mode"))):
+                    status, evidence = "covered", {"scope_field": "visit_overlap", "value": True}
+            if requirement.disposition == "needs_clarification":
+                # Only exact, typed scalar checklist comparisons can suggest a
+                # disposition. Other ambiguity remains for the human reviewer.
+                scalar_kinds = {"index_event", "domain", "entry_limit", "prior_observation", "exit_strategy"}
+                if status == "covered" and kind in scalar_kinds:
+                    evidence["suggested_disposition"] = "scope_logic"
+                else:
+                    status = "needs_clarification"
             results.append({"id": requirement.id, "text": requirement.text, "kind": requirement.kind, "disposition": requirement.disposition, "status": status, "evidence": evidence})
         return {
             "schema_version": 1,
@@ -4453,7 +4480,7 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 required_parameter = spec.get("required_parameter")
                 if item.disposition == "scope_logic" and required_parameter and item.parameters.get(required_parameter) in (None, ""):
                     return {"status": "needs_clarification", "clarification_type": "invalid_scope_requirement"}
-        if any(item.disposition not in {"scope_logic", "concept_review"} for item in request.reviewed_requirements):
+        if not request.coverage_preflight and any(item.disposition not in {"scope_logic", "concept_review"} for item in request.reviewed_requirements):
             return {
                 "status": "needs_clarification",
                 "clarification_type": "disposition_review_required",

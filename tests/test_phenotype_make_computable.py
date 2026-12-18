@@ -118,6 +118,7 @@ def test_scope_draft_is_advisory_and_never_retrieves_or_emits():
     assert result["status"] == "needs_clarification"
     assert result["scope_draft"]["status"] == "supported"
     assert result["scope_draft"]["index_event"] == "Cirrhosis"
+    assert "proposed_constraints" not in result["scope_draft"]  # Missing is not an empty reviewed ledger.
     assert "concept_candidates" not in result
     assert "capr" not in result
 
@@ -338,8 +339,8 @@ def test_concept_review_disposition_does_not_remove_temporal_block():
              "entry_limit": "All", "prior_observation": 0, "index_day_boundary": "included",
              "windows": "none", "exit_strategy": "observation"}
     requirements = [
-        {"id": "site", "text": "Review upper and lower GI bleeding concepts.", "kind": "other", "disposition": "concept_review"},
-        {"id": "timing", "text": "After exposure.", "kind": "temporal_logic", "disposition": "scope_logic"},
+        {"id": "site", "text": "Review upper and lower GI bleeding concepts.", "kind": "clinical_concept", "disposition": "concept_review"},
+        {"id": "timing", "text": "After exposure.", "kind": "temporal_logic", "disposition": "concept_review"},
     ]
     result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow(
         "GI bleed after exposure", confirmed_scope=True, scope=scope,
@@ -347,6 +348,53 @@ def test_concept_review_disposition_does_not_remove_temporal_block():
     )
     assert result["status"] == "needs_additional_authoring"
     assert [item["status"] for item in result["scope_coverage"]["results"]] == ["concept_review", "requires_additional_authoring"]
+
+
+
+def test_coverage_preflight_reconciles_only_matching_typed_checklist_decisions():
+    scope = {"index_event": "example condition", "criterion_domains": {"example condition": "Condition"},
+             "entry_limit": "All", "prior_observation": 0, "index_day_boundary": "included",
+             "windows": "none", "exit_strategy": "observation"}
+    requirements = [
+        {"id": "index", "text": "Example condition", "kind": "index_event", "parameters": {"term": "example condition"}, "disposition": "needs_clarification"},
+        {"id": "entry", "text": "First occurrence", "kind": "entry_limit", "parameters": {"value": "First"}, "disposition": "needs_clarification"},
+        {"id": "site", "text": "Consider both sites", "kind": "clinical_concept", "disposition": "concept_review"},
+        {"id": "unknown", "text": "Another rule", "kind": "other", "disposition": "concept_review"},
+    ]
+    agent = StudyAgent(mcp_client=_Mcp())
+    result = agent.run_phenotype_make_computable_flow("example condition", True, scope, reviewed_requirements=requirements, coverage_preflight=True)
+    assert result["status"] == "needs_additional_authoring"
+    rows = result["scope_coverage"]["results"]
+    assert [row["status"] for row in rows] == ["covered", "needs_clarification", "concept_review", "requires_additional_authoring"]
+    assert rows[0]["evidence"]["suggested_disposition"] == "scope_logic"
+    assert agent.run_phenotype_make_computable_flow("example condition", True, scope, reviewed_requirements=requirements)["clarification_type"] == "disposition_review_required"
+
+
+def test_old_untyped_concept_review_does_not_silently_pass():
+    scope = {"index_event": "example", "criterion_domains": {"example": "Condition"},
+             "entry_limit": "All", "prior_observation": 0, "index_day_boundary": "included",
+             "windows": "none", "exit_strategy": "observation"}
+    old_ledger = [{"id": "old", "text": "Unclassified rule", "kind": "other", "disposition": "concept_review"}]
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("example", True, scope, reviewed_requirements=old_ledger, coverage_preflight=True)
+    assert result["status"] == "needs_additional_authoring"
+    assert result["scope_coverage"]["complete"] is False
+    assert old_ledger[0]["kind"] == "other"
+
+
+
+def test_supporting_condition_coverage_requires_matching_term_and_window():
+    scope = {"index_event": "drug", "criterion_domains": {"drug": "Drug", "asthma": "Condition"},
+             "entry_limit": "All", "prior_observation": 0, "index_day_boundary": "included",
+             "windows": "none", "exit_strategy": "observation",
+             "supporting_condition_occurrence": {"concept_set": "asthma", "start_days": -30, "end_days": 0, "anchor": "index_start"}}
+    items = [
+        {"id": "match", "text": "Asthma", "kind": "supporting_condition", "parameters": {"term": "asthma"}},
+        {"id": "wrong", "text": "Diabetes", "kind": "supporting_condition", "parameters": {"term": "diabetes"}},
+        {"id": "window", "text": "Asthma in prior year", "kind": "supporting_condition", "parameters": {"term": "asthma", "start_days": -365}},
+        {"id": "missing", "text": "Condition", "kind": "supporting_condition"},
+    ]
+    result = StudyAgent(mcp_client=_Mcp()).run_phenotype_make_computable_flow("drug and condition", True, scope, reviewed_requirements=items, coverage_preflight=True)
+    assert [r["status"] for r in result["scope_coverage"]["results"]] == ["covered", "requires_additional_authoring", "requires_additional_authoring", "requires_additional_authoring"]
 
 
 def test_coverage_rejects_a_profile_with_unknown_evaluator():

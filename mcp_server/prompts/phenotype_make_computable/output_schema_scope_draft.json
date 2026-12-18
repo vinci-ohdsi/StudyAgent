@@ -3,7 +3,7 @@
   "title": "phenotype_scope_draft",
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "rationale", "warnings"],
+  "required": ["status", "rationale", "warnings", "proposed_constraints"],
   "properties": {
     "status": {"enum": ["supported", "needs_clarification", "not_expressible"]},
     "pattern": {"enum": ["single_direct_entry", "drug_with_supporting_condition", "condition_with_visit_restriction"]},
