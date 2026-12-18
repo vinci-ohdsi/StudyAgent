@@ -2411,6 +2411,7 @@ class StudyAgent(PhenotypeRecommendationMixin):
     def run_phenotype_intent_split_flow(
         self,
         study_intent: str,
+        workflow_context: Optional[str] = None,
     ) -> Dict[str, Any]:
         if not study_intent:
             return {"status": "error", "error": "missing study_intent"}
@@ -2433,6 +2434,7 @@ class StudyAgent(PhenotypeRecommendationMixin):
             spec=prompt_full.get("spec", ""),
             output_schema=prompt_full.get("output_schema", {}),
             study_intent=study_intent,
+            workflow_context=workflow_context,
         )
         self._log_debug("phenotype_intent_split: calling LLM")
         llm_result = self._call_llm(prompt, required_keys=["target_statement", "outcome_statement", "rationale"])

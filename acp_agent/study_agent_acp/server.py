@@ -829,6 +829,7 @@ class ACPRequestHandler(BaseHTTPRequestHandler):
             try:
                 result = self.agent.run_phenotype_intent_split_flow(
                     study_intent=study_intent,
+                    workflow_context=body.get("workflow_context"),
                 )
             except Exception as exc:
                 if self.debug:

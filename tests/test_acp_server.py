@@ -928,6 +928,23 @@ def test_flow_phenotype_intent_split(monkeypatch):
 
 
 @pytest.mark.acp
+def test_flow_phenotype_intent_split_passes_optional_workflow_context(monkeypatch):
+    import study_agent_acp.agent as agent_module
+
+    captured = []
+    def fake_llm(prompt):
+        captured.append(prompt)
+        return {"plan": "plan", "target_statement": "Target", "outcome_statement": "Outcome", "rationale": "Rationale", "questions": []}
+
+    monkeypatch.setattr(agent_module, "call_llm", fake_llm)
+    agent = StudyAgent(mcp_client=StubMCPClient())
+    assert agent.run_phenotype_intent_split_flow("Intent", workflow_context="incidence")["status"] == "ok"
+    assert '"workflow_context": "incidence"' in captured[-1]
+    assert agent.run_phenotype_intent_split_flow("Intent")["status"] == "ok"
+    assert '"workflow_context"' not in captured[-1]
+
+
+@pytest.mark.acp
 def test_flow_phenotype_intent_split_schema_mismatch(monkeypatch):
     import study_agent_acp.agent as agent_module
 

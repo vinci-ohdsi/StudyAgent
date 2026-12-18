@@ -263,11 +263,14 @@ def _build_split_prompt(
     max_kb: int,
     uncertainty_rule: str,
     extra_rules: Optional[Sequence[str]] = None,
+    workflow_context: Optional[str] = None,
 ) -> str:
     dynamic = {
         "task": task,
         "study_intent": study_intent,
     }
+    if workflow_context:
+        dynamic["workflow_context"] = workflow_context
     rules = [
         "STRICT OUTPUT RULES:",
         spec,
@@ -297,6 +300,7 @@ def build_intent_split_prompt(
     spec: str,
     output_schema: Dict[str, Any],
     study_intent: str,
+    workflow_context: Optional[str] = None,
 ) -> str:
     return _build_split_prompt(
         overview=overview,
@@ -304,6 +308,7 @@ def build_intent_split_prompt(
         output_schema=output_schema,
         study_intent=study_intent,
         task="phenotype_intent_split",
+        workflow_context=workflow_context,
         max_kb=6,
         uncertainty_rule="If uncertain, return required keys with empty arrays/strings.",
     )
