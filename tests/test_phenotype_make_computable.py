@@ -437,6 +437,31 @@ def test_scope_draft_accepts_bounded_detailed_clarification():
     assert len(result["scope_draft"]["rationale"]) == 900
 
 
+@pytest.mark.parametrize("status", ["needs_clarification", "not_expressible"])
+def test_scope_draft_accepts_empty_optional_enum_fields_without_inference(status):
+    agent = StudyAgent(mcp_client=_Mcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(
+        status="ok", parsed_content={
+            "status": status, "pattern": "", "domain": " ", "entry_limit": "",
+            "rationale": "Select the index and entry criteria.", "warnings": [],
+            "proposed_constraints": [], "open_questions": [],
+        },
+    )
+    result = agent.run_phenotype_make_computable_flow("GI hemorrhage after baclofen.", scope_draft=True)
+    assert result["status"] == "needs_clarification"
+    assert result["scope_draft"]["status"] == status
+    assert not {"pattern", "domain", "entry_limit"} & result["scope_draft"].keys()
+
+
+def test_scope_draft_rejects_nonempty_invalid_optional_enum():
+    agent = StudyAgent(mcp_client=_Mcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(
+        status="ok", parsed_content={"status": "needs_clarification", "domain": "NotADomain", "rationale": "Review.", "warnings": []},
+    )
+    result = agent.run_phenotype_make_computable_flow("GI hemorrhage.", scope_draft=True)
+    assert result["error"] == "scope_draft_invalid"
+
+
 def test_scope_draft_rejects_incomplete_supported_response():
     agent = StudyAgent(mcp_client=_Mcp())
     agent._call_llm = lambda prompt, required_keys: LLMCallResult(

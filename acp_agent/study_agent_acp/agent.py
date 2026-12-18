@@ -4264,6 +4264,12 @@ class StudyAgent(PhenotypeRecommendationMixin):
             return response
         try:
             draft_payload = dict(result.parsed_content or {})
+            # Empty optional enum fields mean no proposed value, not a clinical choice.
+            # Required fields of a supported draft remain subject to validation.
+            for field in ("pattern", "domain", "entry_limit", "supporting_condition_domain", "visit_domain", "exit_strategy"):
+                value = draft_payload.get(field)
+                if isinstance(value, str) and not value.strip():
+                    draft_payload.pop(field, None)
             # Guided Capr has one deterministic exit behavior.  A supported
             # draft that omits this fixed profile field must not discard an
             # otherwise valid proposed requirement ledger.

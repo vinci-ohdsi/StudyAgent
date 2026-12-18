@@ -1,4 +1,5 @@
 Return exactly one JSON object matching the schema. Keep `rationale` concise while clearly identifying why no single direct index can be proposed.
+When an optional scope field is unknown, omit it; do not use an empty string or null for an enum field.
 
 Keep the response compact so the complete JSON object fits within the available output limit. Use short, distinct constraint texts, disposition reasons, questions, and warnings; avoid repeating the same explanation across fields. Include every explicit requirement and any essential unresolved question. Never omit a requirement to shorten the response.
 
