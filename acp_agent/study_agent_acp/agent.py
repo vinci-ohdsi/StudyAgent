@@ -2557,6 +2557,12 @@ class StudyAgent(PhenotypeRecommendationMixin):
             }
 
         normalized_context = normalize_workflow_context(current_context)
+        legacy_context = normalized_context.get("legacy_context") or normalized_context
+        review_step = legacy_context.get("review_step") if isinstance(legacy_context, dict) else None
+        phenotype_steps = {"phenotype_scope_draft", "phenotype_scope_checklist", "phenotype_scope_coverage_review", "phenotype_disposition_review", "concept_review", "saved_concept_review"}
+        selected_knowledge = prompt_full.get("offline_knowledge", {}) if review_step in phenotype_steps else {}
+        if review_step in phenotype_steps and not self._valid_phenotype_knowledge_catalog(selected_knowledge):
+            return {"status": "error", "error": "offline_knowledge_unavailable"}
         prompt = build_workflow_context_dialogue_prompt(
             overview=prompt_full.get("overview", ""),
             spec=prompt_full.get("spec", ""),
@@ -2567,12 +2573,44 @@ class StudyAgent(PhenotypeRecommendationMixin):
             current_step=current_step,
             current_role=current_role,
             current_context=normalized_context,
+            offline_knowledge=selected_knowledge,
         )
+        if selected_knowledge and len(prompt.encode("utf-8")) > 24000:
+            return {"status": "error", "error": "offline_guidance_prompt_too_large"}
         self._log_debug("workflow_context_dialogue: calling LLM")
         llm_result = self._call_llm(
             prompt,
             required_keys=["answer", "current_step_guidance", "cautions", "suggested_next_actions", "follow_up_plan", "artifact_requests"],
         )
+        knowledge_requests = (llm_result.parsed_content or {}).get("knowledge_requests", [])
+        knowledge_expansion = None
+        if not isinstance(knowledge_requests, list):
+            return {"status": "error", "error": "invalid_knowledge_request"}
+        if knowledge_requests:
+            catalog = selected_knowledge
+            allowed = {x.get("id") for x in catalog.get("topics", []) if isinstance(x, dict)}
+            if (not isinstance(knowledge_requests, list) or len(knowledge_requests) > 2
+                    or any(not isinstance(x, str) or x not in allowed for x in knowledge_requests)
+                    or len(set(knowledge_requests)) != len(knowledge_requests)):
+                return {"status": "error", "error": "invalid_knowledge_request"}
+            fetched = self.call_tool("phenotype_knowledge_fetch", {"topic_ids": knowledge_requests})
+            knowledge_expansion = fetched.get("full_result") or {}
+            topics = knowledge_expansion.get("topics")
+            versions = {x["id"]: x["version"] for x in catalog.get("topics", [])}
+            if (fetched.get("status") != "ok" or knowledge_expansion.get("error")
+                    or knowledge_expansion.get("catalog_version") != catalog.get("version")
+                    or not isinstance(topics, list) or len(topics) != len(knowledge_requests)
+                    or any(not isinstance(t, dict) or t.get("id") != expected or t.get("version") != versions[expected]
+                           or not isinstance(t.get("text"), str) or not 0 < len(t["text"]) <= 2000
+                           for t, expected in zip(topics, knowledge_requests))):
+                return {"status": "error", "error": "knowledge_fetch_failed"}
+            expanded_prompt = build_workflow_context_dialogue_prompt(overview=prompt_full.get("overview", ""), spec=prompt_full.get("spec", ""), output_schema=prompt_full.get("output_schema", {}), user_prompt=user_prompt, study_intent=study_intent, workflow_type=workflow_type, current_step=current_step, current_role=current_role, current_context=normalized_context, offline_knowledge={**catalog, "expanded": knowledge_expansion})
+            if len(expanded_prompt.encode("utf-8")) > 24000:
+                return {"status": "error", "error": "offline_guidance_prompt_too_large"}
+            llm_result = self._call_llm(expanded_prompt, required_keys=["answer", "current_step_guidance", "cautions", "suggested_next_actions", "follow_up_plan", "artifact_requests"])
+            remaining_requests = (llm_result.parsed_content or {}).get("knowledge_requests", [])
+            if llm_result.status != "ok" or not isinstance(remaining_requests, list) or remaining_requests:
+                return {"status": "error", "error": "knowledge_expansion_failed"}
         self._log_debug(
             "workflow_context_dialogue: LLM returned "
             f"status={llm_result.status} parse_stage={llm_result.parse_stage}"
@@ -2595,6 +2633,7 @@ class StudyAgent(PhenotypeRecommendationMixin):
             "fallback_reason": None if llm_payload is not None else self._fallback_reason_for_llm(llm_result),
             "fallback_mode": None if llm_payload is not None else core_result.get("mode"),
             "dialogue": core_result,
+            "knowledge_provenance": {"catalog_version": selected_knowledge.get("version"), "essential_topics": [{"id": x["id"], "version": x["version"]} for x in selected_knowledge.get("essentials", [])], "requested_topic_ids": knowledge_requests},
             "diagnostics": self._llm_diagnostics(llm_result),
         }
 
@@ -4214,6 +4253,28 @@ class StudyAgent(PhenotypeRecommendationMixin):
             return simplified
         return term
 
+    @staticmethod
+    def _valid_phenotype_knowledge_catalog(catalog: Any) -> bool:
+        if not isinstance(catalog, dict) or not isinstance(catalog.get("version"), str) or not catalog["version"]:
+            return False
+        topics, essentials = catalog.get("topics"), catalog.get("essentials")
+        required = {"observation_and_drug_free_window", "entry_event_order"}
+        if not isinstance(topics, list) or not isinstance(essentials, list) or len(topics) > 8 or len(essentials) != len(required):
+            return False
+        if any(not isinstance(x, dict) for x in topics + essentials):
+            return False
+        if any(not isinstance(x.get("id"), str) for x in topics + essentials):
+            return False
+        topic_ids = [x["id"] for x in topics]
+        if len(topic_ids) != len(set(topic_ids)) or not required.issubset(topic_ids) or {x.get("id") for x in essentials} != required:
+            return False
+        if any(not isinstance(x.get("summary"), str) or not 0 < len(x["summary"]) <= 300 or not isinstance(x.get("version"), str) or not x["version"] for x in topics):
+            return False
+        versions = {x.get("id"): x.get("version") for x in topics}
+        return all(isinstance(x.get("text"), str) and 0 < len(x["text"]) <= 600
+                   and isinstance(x.get("version"), str) and x["version"] == versions[x["id"]]
+                   for x in essentials)
+
     def _run_phenotype_scope_draft(self, narrative: str) -> Dict[str, Any]:
         """Return an advisory starting point for the explicit R or Atlas scope checklist."""
         if self._mcp_client is None:
@@ -4234,6 +4295,8 @@ class StudyAgent(PhenotypeRecommendationMixin):
         profile = bundle_payload.get("scope_coverage_profile", {})
         if not dispositions or not profile.get("constraint_kinds") or not profile.get("profile"):
             return {"status": "unavailable", "error": "scope_catalog_unavailable"}
+        if not self._valid_phenotype_knowledge_catalog(bundle_payload.get("offline_knowledge")):
+            return {"status": "unavailable", "error": "offline_knowledge_unavailable"}
         capability_result = self.call_tool("vocab_search_capabilities", {})
         vocabulary_search_capabilities = (
             capability_result.get("full_result") or {}
@@ -4250,9 +4313,12 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 "vocabulary_search_capabilities": vocabulary_search_capabilities,
                 "scope_dispositions": bundle_payload.get("scope_dispositions", {}),
                 "scope_coverage_profile": bundle_payload.get("scope_coverage_profile", {}),
+                "offline_knowledge": bundle_payload.get("offline_knowledge", {}),
             },
             max_kb=8,
         )
+        if len(prompt.encode("utf-8")) > 24000:
+            return {"status": "unavailable", "error": "offline_guidance_prompt_too_large"}
         with self._phenotype_make_computable_llm_lock:
             result = self._call_llm(prompt, required_keys=["status", "rationale", "warnings"])
             first_attempt = result if result.status == "json_parse_failed" else None
@@ -4264,8 +4330,54 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 response["first_attempt_diagnostics"] = self._llm_diagnostics(first_attempt)
                 response["retry_attempted"] = True
             return response
+        preliminary_draft = dict(result.parsed_content or {})
+        knowledge_requests = preliminary_draft.get("knowledge_requests", [])
+        knowledge_expansion = None
+        if not isinstance(knowledge_requests, list):
+            return {"status": "unavailable", "error": "invalid_knowledge_request"}
+        if knowledge_requests:
+            catalog = bundle_payload.get("offline_knowledge") or {}
+            allowed = {x.get("id") for x in catalog.get("topics", []) if isinstance(x, dict)}
+            if (not isinstance(knowledge_requests, list) or len(knowledge_requests) > 2
+                    or any(not isinstance(x, str) or x not in allowed for x in knowledge_requests)
+                    or len(set(knowledge_requests)) != len(knowledge_requests)):
+                return {"status": "unavailable", "error": "invalid_knowledge_request"}
+            fetched = self.call_tool("phenotype_knowledge_fetch", {"topic_ids": knowledge_requests})
+            knowledge_expansion = fetched.get("full_result") or {}
+            topics = knowledge_expansion.get("topics")
+            versions = {x["id"]: x["version"] for x in catalog.get("topics", [])}
+            if (fetched.get("status") != "ok" or knowledge_expansion.get("error")
+                    or knowledge_expansion.get("catalog_version") != catalog.get("version")
+                    or not isinstance(topics, list) or len(topics) != len(knowledge_requests)
+                    or any(not isinstance(t, dict) or t.get("id") != expected or t.get("version") != versions[expected]
+                           or not isinstance(t.get("text"), str) or not 0 < len(t["text"]) <= 2000
+                           for t, expected in zip(topics, knowledge_requests))):
+                return {"status": "unavailable", "error": "knowledge_fetch_failed"}
+            expanded_prompt = build_lint_prompt(bundle_payload.get("scope_draft_overview", ""), bundle_payload.get("scope_draft_spec", ""), bundle_payload.get("scope_draft_schema", {}), "phenotype_make_computable_scope_draft", {"narrative_statement": narrative, "vocabulary_search_capabilities": vocabulary_search_capabilities, "scope_dispositions": bundle_payload.get("scope_dispositions", {}), "scope_coverage_profile": profile, "preliminary_draft": {k: v for k, v in preliminary_draft.items() if k != "knowledge_requests"}, "offline_knowledge": {**catalog, "expanded": knowledge_expansion}}, max_kb=8)
+            if len(expanded_prompt.encode("utf-8")) > 24000:
+                return {"status": "unavailable", "error": "offline_guidance_prompt_too_large"}
+            with self._phenotype_make_computable_llm_lock:
+                result = self._call_llm(expanded_prompt, required_keys=["status", "rationale", "warnings"])
+            remaining_requests = (result.parsed_content or {}).get("knowledge_requests", [])
+            if result.status != "ok" or not isinstance(remaining_requests, list) or remaining_requests:
+                return {"status": "unavailable", "error": "knowledge_expansion_failed"}
+            expanded_draft = result.parsed_content or {}
+            for field in ("proposed_constraints", "open_questions"):
+                original = preliminary_draft.get(field, [])
+                revised = expanded_draft.get(field, [])
+                if not isinstance(original, list) or not isinstance(revised, list):
+                    return {"status": "unavailable", "error": "knowledge_expansion_lost_items"}
+                def item_pairs(items):
+                    if any(not isinstance(x, dict) or not isinstance(x.get("id"), str) or not isinstance(x.get("text"), str) for x in items):
+                        return None
+                    pairs = [(x["id"], x["text"]) for x in items]
+                    return pairs if len({key for key, _ in pairs}) == len(pairs) else None
+                original_pairs, revised_pairs = item_pairs(original), item_pairs(revised)
+                if original_pairs is None or revised_pairs is None or not set(original_pairs).issubset(revised_pairs):
+                    return {"status": "unavailable", "error": "knowledge_expansion_lost_items"}
         try:
             draft_payload = dict(result.parsed_content or {})
+            draft_payload.pop("knowledge_requests", None)
             # Empty optional enum fields mean no proposed value, not a clinical choice.
             # Required fields of a supported draft remain subject to validation.
             for field in ("pattern", "domain", "entry_limit", "supporting_condition_domain", "visit_domain", "exit_strategy"):
@@ -4327,8 +4439,10 @@ class StudyAgent(PhenotypeRecommendationMixin):
             "status": "needs_clarification",
             "narrative_statement": narrative,
             "scope_draft": scope_draft,
+            "preliminary_scope_draft": preliminary_draft if knowledge_expansion is not None else None,
             "scope_dispositions": bundle_payload.get("scope_dispositions", {}),
             "scope_coverage_profile": bundle_payload.get("scope_coverage_profile", {}),
+            "knowledge_provenance": {"catalog_version": (bundle_payload.get("offline_knowledge") or {}).get("version"), "essential_topics": [{"id": x["id"], "version": x["version"]} for x in (bundle_payload.get("offline_knowledge") or {}).get("essentials", [])], "requested_topic_ids": knowledge_requests, "topics": [{"id": x["id"], "version": x["version"]} for x in (knowledge_expansion or {}).get("topics", [])]},
             "vocabulary_search_capabilities": vocabulary_search_capabilities,
             "questions": ["Review every scope value. This advisory draft does not confirm scope or select concepts."],
             "diagnostics": self._llm_diagnostics(result),
@@ -4367,6 +4481,13 @@ class StudyAgent(PhenotypeRecommendationMixin):
                 status, evidence = "covered", {"scope_field": "entry_limit", "value": scope.get("entry_limit")}
             elif kind == "prior_observation" and params.get("days") == scope.get("prior_observation"):
                 status, evidence = "covered", {"scope_field": "prior_observation", "value": scope.get("prior_observation")}
+            elif kind == "drug_free_lookback":
+                lookback = scope.get("drug_free_lookback") or {}
+                allowed = {"days", "event_rule", "concept_set", "end_day"}
+                if (lookback and set(params) <= allowed
+                        and all(lookback.get(key) == value for key, value in params.items())
+                        and lookback.get("concept_set") == scope.get("index_event")):
+                    status, evidence = "covered", {"scope_field": "drug_free_lookback", "value": lookback}
             elif kind == "exit_strategy" and params.get("value") == scope.get("exit_strategy"):
                 status, evidence = "covered", {"scope_field": "exit_strategy", "value": scope.get("exit_strategy")}
             elif kind == "supporting_condition":
@@ -4388,7 +4509,7 @@ class StudyAgent(PhenotypeRecommendationMixin):
             if requirement.disposition == "needs_clarification":
                 # Only exact, typed scalar checklist comparisons can suggest a
                 # disposition. Other ambiguity remains for the human reviewer.
-                scalar_kinds = {"index_event", "domain", "entry_limit", "prior_observation", "exit_strategy"}
+                scalar_kinds = {"index_event", "domain", "entry_limit", "prior_observation", "drug_free_lookback", "exit_strategy"}
                 if status == "covered" and kind in scalar_kinds:
                     evidence["suggested_disposition"] = "scope_logic"
                 else:
@@ -4468,7 +4589,7 @@ class StudyAgent(PhenotypeRecommendationMixin):
             catalog = catalog_response.get("full_result") or {}
             profile = catalog.get("scope_coverage_profile") or {}
             dispositions = (catalog.get("scope_dispositions") or {}).get("dispositions") or {}
-            known_evaluators = {"index_event", "domain", "entry_limit", "prior_observation", "exit_strategy", "supporting_condition", "visit_overlap"}
+            known_evaluators = {"index_event", "domain", "entry_limit", "prior_observation", "drug_free_lookback", "exit_strategy", "supporting_condition", "visit_overlap"}
             kinds = profile.get("constraint_kinds") or {}
             if (catalog_response.get("status") != "ok" or not kinds or not profile.get("profile")
                     or not dispositions or any(spec.get("evaluator") not in known_evaluators | {None} for spec in kinds.values())):

@@ -55,6 +55,13 @@
         ],
         "additionalProperties": false
       }
+    },
+    "knowledge_requests": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [

@@ -191,6 +191,7 @@ def build_workflow_context_dialogue_prompt(
     current_step: str = "",
     current_role: str = "",
     current_context: Optional[Dict[str, Any]] = None,
+    offline_knowledge: Optional[Dict[str, Any]] = None,
 ) -> str:
     dynamic = {
         "task": "workflow_context_dialogue",
@@ -200,6 +201,7 @@ def build_workflow_context_dialogue_prompt(
         "current_step": current_step,
         "current_role": current_role,
         "current_context": current_context or {},
+        "offline_knowledge": offline_knowledge or {},
     }
     strict_rules = "\n\n".join(
         [

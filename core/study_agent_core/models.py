@@ -427,6 +427,17 @@ class PhenotypeSupportingConditionOccurrenceScope(BaseModel):
         return self
 
 
+class PhenotypeDrugFreeLookbackScope(BaseModel):
+    """A bounded, index-drug-record exclusion before an entry event."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    concept_set: str = Field(min_length=1)
+    days: int = Field(ge=1, strict=True)
+    event_rule: Literal["starts", "overlaps"]
+    end_day: Literal[-1]
+
+
 class PhenotypeMakeComputableScope(BaseModel):
     """Declared v1 scope surface accepted by the computable phenotype flow."""
 
@@ -444,8 +455,27 @@ class PhenotypeMakeComputableScope(BaseModel):
     visit_overlap: bool = False
     visit_overlap_mode: Optional[Literal["entry", "attrition"]] = None
     temporal_followup: Optional[PhenotypeTemporalFollowupScope] = None
+    drug_free_lookback: Optional[PhenotypeDrugFreeLookbackScope] = None
     supporting_condition_occurrence: Optional[PhenotypeSupportingConditionOccurrenceScope] = None
     multi_domain_entry_policy: Optional[Literal["diagnosis_only", "any_qualifying_domain", "supporting_evidence_only"]] = None
+
+
+    @model_validator(mode="after")
+    def validate_drug_free_lookback(self) -> "PhenotypeMakeComputableScope":
+        lookback = self.drug_free_lookback
+        if lookback is None:
+            return self
+        prior = self.prior_observation
+        prior_days = prior.days if isinstance(prior, PhenotypePriorObservationScope) else prior
+        if (not self.index_event or lookback.concept_set != self.index_event
+                or self.criterion_domains != {self.index_event: "Drug"}
+                or self.multi_domain_entry_policy is not None
+                or self.windows not in (None, "none", {}, [])
+                or self.temporal_followup or self.supporting_condition_occurrence or self.visit_overlap):
+            raise ValueError("drug_free_lookback_requires_direct_drug_index")
+        if prior_days is None or prior_days < lookback.days:
+            raise ValueError("drug_free_lookback_requires_observation_covering_window")
+        return self
 
 
 class PhenotypeScopeRequirement(BaseModel):
@@ -488,7 +518,7 @@ class PhenotypeScopeOpenQuestion(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     field: Literal[
         "index_event", "domain", "entry_limit", "prior_observation",
-        "vocabulary_restriction", "supporting_condition", "visit_overlap", "other",
+        "vocabulary_restriction", "supporting_condition", "visit_overlap", "drug_free_lookback", "other",
     ]
 
 

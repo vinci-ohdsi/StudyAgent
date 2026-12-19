@@ -50,3 +50,6 @@ Output contract:
 Constraints:
 - JSON only; no markdown/fences.
 - Keep output < 10 KB.
+
+
+If the compact offline knowledge is insufficient, optionally request up to two distinct IDs from the supplied knowledge catalog in `knowledge_requests`. Request only listed IDs. When expanded knowledge is supplied, return an empty `knowledge_requests` list. Never treat knowledge as evidence that an unconfirmed rule has been implemented.

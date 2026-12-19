@@ -5,6 +5,7 @@ import os
 from typing import Any, Dict
 
 from ._common import with_meta
+from .phenotype_make_computable import _knowledge_catalog
 
 
 _CACHE: Dict[str, Dict[str, Any]] = {}
@@ -31,6 +32,7 @@ def _load_bundle() -> Dict[str, Any]:
     base = _prompt_dir()
     payload = {
         "task": "workflow_context_dialogue",
+        "offline_knowledge": _knowledge_catalog(),
         "overview": _load_text(os.path.join(base, "overview_workflow_context_dialogue.md")),
         "spec": _load_text(os.path.join(base, "spec_workflow_context_dialogue.md")),
         "output_schema": _load_json(os.path.join(base, "output_schema_workflow_context_dialogue.json")),

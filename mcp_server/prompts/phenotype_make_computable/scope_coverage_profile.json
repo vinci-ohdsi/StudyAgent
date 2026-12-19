@@ -6,6 +6,7 @@
     "domain": {"required_parameter": "domain", "evaluator": "domain"},
     "entry_limit": {"required_parameter": "value", "evaluator": "entry_limit"},
     "prior_observation": {"required_parameter": "days", "evaluator": "prior_observation"},
+    "drug_free_lookback": {"evaluator": "drug_free_lookback"},
     "exit_strategy": {"required_parameter": "value", "evaluator": "exit_strategy"},
     "supporting_condition": {"evaluator": "supporting_condition"},
     "visit_overlap": {"evaluator": "visit_overlap"},

@@ -191,6 +191,14 @@ def emit_capr(scope: Dict[str, Any], concept_sets: List[Dict[str, Any]]) -> Dict
     index_day_boundary = scope.get("index_day_boundary")
     if index_day_boundary not in (None, "included"):
         return {"status": "failed", "messages": ["unsupported_index_day_boundary"]}
+    lookback = scope.get("drug_free_lookback")
+    if lookback is not None:
+        if not isinstance(lookback, dict) or set(lookback) != {"concept_set", "days", "event_rule", "end_day"}:
+            return {"status": "failed", "messages": ["invalid_drug_free_lookback"]}
+        if (scope.get("supporting_condition_occurrence") or scope.get("temporal_followup")
+                or scope.get("visit_overlap") or scope.get("multi_domain_entry_policy") is not None
+                or scope.get("criterion_domains") != {scope.get("index_event"): "Drug"}):
+            return {"status": "failed", "messages": ["drug_free_lookback_requires_direct_drug_entry"]}
     if scope.get("supporting_condition_occurrence"):
         return _emit_supporting_condition_occurrence(scope, concept_sets)
     windows = scope.get("windows")
@@ -283,6 +291,8 @@ Capr::cohort(
     # The public review model permits policy-bearing item domains without a redundant
     # set-level domain. Infer that unambiguous domain before applying v1 restrictions.
     domain = declared_domain or (next(iter(member_domains)) if len(member_domains) == 1 else "")
+    if lookback is not None and (domain != "Drug" or member_domains - {"Drug"}):
+        return {"status": "failed", "messages": ["drug_free_lookback_requires_direct_drug_entry"]}
     if len(member_domains) > 1:
         if (
             len(concept_sets) == 1
@@ -346,9 +356,23 @@ Capr::cohort(
     else:
         return {"status": "failed", "messages": ["unsupported_exit_strategy"]}
     name = _r_string(item.get("name") or "Entry concept set")
+    entry_query = f"Capr::{query_constructor}(entryCs)"
+    if lookback:
+        days = lookback.get("days")
+        event_rule = lookback.get("event_rule")
+        if (domain != "Drug" or lookback.get("concept_set") != scope.get("index_event")
+                or item.get("name") != scope.get("index_event") or not isinstance(days, int)
+                or isinstance(days, bool) or days < 1 or lookback.get("end_day") != -1
+                or event_rule not in {"starts", "overlaps"} or prior_days < days):
+            return {"status": "failed", "messages": ["invalid_drug_free_lookback"]}
+        if event_rule == "starts":
+            window = f'Capr::duringInterval(startWindow = Capr::eventStarts(-{days}, -1, index = "startDate"))'
+        else:
+            window = f'Capr::duringInterval(startWindow = Capr::eventStarts(-Inf, -1, index = "startDate"), endWindow = Capr::eventEnds(-{days}, Inf, index = "startDate"), ignoreObservationPeriod = TRUE)'
+        entry_query = f"Capr::drugExposure(entryCs, Capr::nestedWithAll(Capr::exactly(0L, Capr::drugExposure(entryCs), aperture = {window})))"
     body = f'''entryCs <- Capr::cs({expression}, name = "{name}")
 Capr::cohort(
-  entry = Capr::entry(Capr::{query_constructor}(entryCs), observationWindow = Capr::continuousObservation({prior_days}L, 0L), primaryCriteriaLimit = "{limit}"),
+  entry = Capr::entry({entry_query}, observationWindow = Capr::continuousObservation({prior_days}L, 0L), primaryCriteriaLimit = "{limit}"),
   attrition = Capr::attrition(expressionLimit = "{limit}"),
   exit = Capr::exit(endStrategy = {exit_code}), era = Capr::era(eraDays = {era_days}L)
 )'''

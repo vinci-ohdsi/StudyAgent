@@ -500,7 +500,7 @@ Each returns an `opAttributeInteger` or `opAttributeNumeric` matching the type o
 | `startDate(op, type)` | Filter by event start date; `type = "occurrence"` (default) or `"era"` |
 | `endDate(op, type)` | Filter by event end date; same `type` options |
 | `dateAdjustment(startWith, startOffset, endWith, endOffset)` | Shift the event's effective dates before criteria matching |
-| `firstOccurrence()` | Restrict to the first occurrence of the event in the patient's history — the correct tool for incident / new-user / first-ever entry events |
+| `firstOccurrence()` | Restrict to the first occurrence of the event in the patient's history. This is distinct from a bounded prior-exposure exclusion and must not be substituted for it without confirming intent. |
 
 #### `startDate(op, type = "occurrence")` / `endDate(op, type = "occurrence")`
 

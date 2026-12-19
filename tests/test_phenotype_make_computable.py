@@ -1315,3 +1315,234 @@ def test_required_review_uses_classification_ancestor_fallback_for_zero_drug_sea
     assert candidates[0]["sourceStage"] == "classification_ancestor_fallback"
     assert candidates[0]["classificationAncestor"] is True
     assert any(run.get("candidate_kind") == "classification_ancestor" for run in provenance["search_runs"])
+
+
+def _drug_free_scope(rule="starts", days=365):
+    return {"index_event": "example drug", "criterion_domains": {"example drug": "Drug"},
+            "entry_limit": "First", "prior_observation": 365, "index_day_boundary": "included",
+            "windows": "none", "exit_strategy": "observation",
+            "drug_free_lookback": {"concept_set": "example drug", "days": days, "event_rule": rule, "end_day": -1}}
+
+
+def test_drug_free_lookback_requires_explicit_compatible_scope():
+    scope = _drug_free_scope()
+    parsed = PhenotypeMakeComputableInput(narrative_statement="new use", confirmed_scope=True, scope=scope)
+    assert parsed.scope.drug_free_lookback.days == 365
+    for invalid in [dict(scope, prior_observation=364), dict(scope, criterion_domains={"example drug": "Condition"}),
+                    dict(scope, drug_free_lookback={"concept_set": "another drug", "days": 365, "event_rule": "starts"})]:
+        with pytest.raises(ValueError):
+            PhenotypeMakeComputableInput(narrative_statement="new use", confirmed_scope=True, scope=invalid)
+
+
+def test_lookback_coverage_requires_rule_and_preserves_contradiction():
+    agent = StudyAgent(mcp_client=_Mcp())
+    requirement = {"id": "washout", "text": "No prior drug use", "kind": "drug_free_lookback", "parameters": {"days": 365}, "disposition": "needs_clarification"}
+    result = agent.run_phenotype_make_computable_flow("new use", True, _drug_free_scope(), reviewed_requirements=[requirement], coverage_preflight=True)
+    assert result["status"] == "scope_coverage_ready"
+    assert result["scope_coverage"]["results"][0]["evidence"]["suggested_disposition"] == "scope_logic"
+    different = dict(requirement, parameters={"days": 180})
+    blocked = agent.run_phenotype_make_computable_flow("new use", True, _drug_free_scope(), reviewed_requirements=[different], coverage_preflight=True)
+    assert blocked["status"] == "needs_additional_authoring"
+    assert blocked["scope_coverage"]["complete"] is False
+
+
+@pytest.mark.r_runtime
+@pytest.mark.parametrize("rule", ["starts", "overlaps"])
+def test_drug_free_rule_compiles_before_first_event_limit(rule):
+    scope = _drug_free_scope(rule)
+    concepts = [{"name": "example drug", "domain": "Drug", "items": [{"concept_id": 19073877, "domain": "Drug", "include_descendants": False, "include_mapped": False, "is_excluded": False}]}]
+    result = emit_capr(scope, concepts)
+    assert result["status"] == "passed"
+    assert "nestedWithAll" in result["capr_code"]
+    assert "exactly(0L" in result["capr_code"]
+    validated = validate_capr_source(result["capr_code"])
+    assert validated["status"] == "passed", validated
+    assert validated["circe_json"]["PrimaryCriteria"]["PrimaryCriteriaLimit"]["Type"] == "First"
+
+
+def test_offline_knowledge_tool_rejects_invalid_requests():
+    from study_agent_mcp.tools.phenotype_make_computable import _fetch_knowledge
+    assert _fetch_knowledge(["entry_event_order"])["topics"][0]["id"] == "entry_event_order"
+    for request in [[], ["unknown"], ["entry_event_order", "entry_event_order"], ["entry_event_order"] * 3]:
+        assert _fetch_knowledge(request)["error"] == "invalid_knowledge_request"
+
+
+def test_scope_draft_can_request_one_bounded_offline_knowledge_expansion():
+    from study_agent_mcp.tools.phenotype_make_computable import _fetch_knowledge
+    class KnowledgeMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "phenotype_knowledge_fetch":
+                return _fetch_knowledge(arguments["topic_ids"])
+            return super().call_tool(name, arguments)
+    agent = StudyAgent(mcp_client=KnowledgeMcp())
+    prompts = []
+    def fake(prompt, required_keys):
+        prompts.append(prompt)
+        return LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review", "warnings": [], "proposed_constraints": [], "knowledge_requests": ["entry_event_order"] if len(prompts) == 1 else []})
+    agent._call_llm = fake
+    result = agent.run_phenotype_make_computable_flow("new user", scope_draft=True)
+    assert result["status"] == "needs_clarification"
+    assert len(prompts) == 2
+    assert "If an initial event fails an exclusion" in prompts[1]
+    assert result["knowledge_provenance"]["requested_topic_ids"] == ["entry_event_order"]
+
+
+def test_scope_draft_rejects_unknown_knowledge_request():
+    agent = StudyAgent(mcp_client=_Mcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review", "warnings": [], "proposed_constraints": [], "knowledge_requests": ["not_a_topic"]})
+    result = agent.run_phenotype_make_computable_flow("new user", scope_draft=True)
+    assert result["status"] == "unavailable"
+    assert result["error"] == "invalid_knowledge_request"
+
+
+def test_scope_draft_missing_essential_knowledge_fails_closed():
+    class MissingKnowledgeMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "phenotype_make_computable_prompt_bundle":
+                bundle = dict(_load_bundle())
+                bundle.pop("offline_knowledge")
+                return bundle
+            return super().call_tool(name, arguments)
+    result = StudyAgent(mcp_client=MissingKnowledgeMcp()).run_phenotype_make_computable_flow("new user", scope_draft=True)
+    assert result["status"] == "unavailable"
+    assert result["error"] == "offline_knowledge_unavailable"
+
+
+def test_scope_dialogue_can_expand_offline_knowledge_without_changing_scope():
+    from study_agent_mcp.tools.phenotype_make_computable import _fetch_knowledge
+    from study_agent_mcp.tools.workflow_context_dialogue import _load_bundle as dialogue_bundle
+    class KnowledgeMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "workflow_context_dialogue":
+                return dialogue_bundle()
+            if name == "phenotype_knowledge_fetch":
+                return _fetch_knowledge(arguments["topic_ids"])
+            return super().call_tool(name, arguments)
+    agent = StudyAgent(mcp_client=KnowledgeMcp())
+    prompts = []
+    def fake(prompt, required_keys):
+        prompts.append(prompt)
+        return LLMCallResult(status="ok", parsed_content={"plan": "Explain", "answer": "Prior observation is not a drug-free rule.", "current_step_guidance": [], "cautions": [], "suggested_next_actions": [], "follow_up_plan": [], "artifact_requests": [], "knowledge_requests": ["observation_and_drug_free_window"] if len(prompts) == 1 else []})
+    agent._call_llm = fake
+    context = {"review_step": "phenotype_scope_checklist", "entered_scope_values": {"prior_observation": 365}}
+    result = agent.run_workflow_context_dialogue_flow("Does this exclude prior exposure?", current_context=context)
+    assert result["status"] == "ok"
+    assert len(prompts) == 2
+    assert "A candidate may be the first eligible event" in prompts[1]
+    assert result["knowledge_provenance"]["requested_topic_ids"] == ["observation_and_drug_free_window"]
+    assert context["entered_scope_values"]["prior_observation"] == 365
+
+
+def test_scope_dialogue_missing_essential_knowledge_fails_closed():
+    class MissingKnowledgeMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "workflow_context_dialogue":
+                return {"overview": "", "spec": "", "output_schema": {}}
+            return super().call_tool(name, arguments)
+    result = StudyAgent(mcp_client=MissingKnowledgeMcp()).run_workflow_context_dialogue_flow("Explain", current_context={"review_step": "phenotype_scope_checklist"})
+    assert result["status"] == "error"
+    assert result["error"] == "offline_knowledge_unavailable"
+
+
+@pytest.mark.r_runtime
+@pytest.mark.parametrize("rule", ["starts", "overlaps"])
+@pytest.mark.parametrize("limit", ["First", "All"])
+def test_generated_lookback_sql_on_synthetic_timelines(tmp_path, rule, limit):
+    import subprocess
+    from study_agent_mcp.tools.phenotype_make_computable_validate import _r_script_path, _r_subprocess_env
+    library = _r_library_path()
+    if not library:
+        pytest.skip("R library is not configured")
+    scope = _drug_free_scope(rule)
+    scope["entry_limit"] = limit
+    concepts = [{"name": "example drug", "domain": "Drug", "items": [{"concept_id": 19073877, "domain": "Drug", "include_descendants": False, "include_mapped": False, "is_excluded": False}]}]
+    result = emit_capr(scope, concepts)
+    assert result["status"] == "passed", result
+    code_path = tmp_path / "definition.R"
+    code_path.write_text(result["capr_code"])
+    fixture = Path(__file__).resolve().parent / "fixtures" / "drug_free_lookback_timelines.R"
+    run = subprocess.run([_r_script_path(), "--vanilla", str(fixture), str(code_path), rule, limit], env=_r_subprocess_env(library), capture_output=True, text=True, timeout=120)
+    if "SKIP: duckdb unavailable" in run.stdout:
+        pytest.skip("R duckdb package unavailable")
+    assert run.returncode == 0, run.stdout + "\n" + run.stderr
+    assert "Synthetic timelines passed" in run.stdout
+
+
+@pytest.mark.parametrize("requested", ["entry_event_order", ["entry_event_order", "entry_event_order"], ["unknown"], ["entry_event_order"] * 3])
+def test_scope_draft_invalid_knowledge_requests_fail_closed(requested):
+    agent = StudyAgent(mcp_client=_Mcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review", "warnings": [], "proposed_constraints": [], "knowledge_requests": requested})
+    result = agent.run_phenotype_make_computable_flow("new user", scope_draft=True)
+    assert result["status"] == "unavailable"
+    assert result["error"] == "invalid_knowledge_request"
+
+
+def test_scope_draft_expansion_rejects_stale_or_repeated_requests():
+    from study_agent_mcp.tools.phenotype_make_computable import _fetch_knowledge
+    class StaleMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "phenotype_knowledge_fetch":
+                data = _fetch_knowledge(arguments["topic_ids"])
+                data["catalog_version"] = "stale"
+                return data
+            return super().call_tool(name, arguments)
+    agent = StudyAgent(mcp_client=StaleMcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review", "warnings": [], "proposed_constraints": [], "knowledge_requests": ["entry_event_order"]})
+    assert agent.run_phenotype_make_computable_flow("new user", scope_draft=True)["error"] == "knowledge_fetch_failed"
+    class RepeatingMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "phenotype_knowledge_fetch":
+                return _fetch_knowledge(arguments["topic_ids"])
+            return super().call_tool(name, arguments)
+    agent = StudyAgent(mcp_client=RepeatingMcp())
+    agent._call_llm = lambda prompt, required_keys: LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review", "warnings": [], "proposed_constraints": [], "knowledge_requests": ["entry_event_order"]})
+    assert agent.run_phenotype_make_computable_flow("new user", scope_draft=True)["error"] == "knowledge_expansion_failed"
+
+
+def test_scope_draft_oversized_prompt_fails_before_llm():
+    agent = StudyAgent(mcp_client=_Mcp())
+    def forbidden(*args, **kwargs):
+        raise AssertionError("oversized prompt reached LLM")
+    agent._call_llm = forbidden
+    result = agent.run_phenotype_make_computable_flow("x" * 30000, scope_draft=True)
+    assert result["status"] == "unavailable"
+    assert result["error"] == "offline_guidance_prompt_too_large"
+
+
+def test_drug_free_rule_requires_explicit_index_boundary():
+    scope = _drug_free_scope()
+    scope["drug_free_lookback"].pop("end_day")
+    with pytest.raises(ValueError):
+        PhenotypeMakeComputableInput(narrative_statement="new use", confirmed_scope=True, scope=scope)
+
+
+def test_drug_free_emitter_never_ignores_malformed_or_mixed_rule():
+    drug_set = [{"name": "example drug", "domain": "Drug", "items": [{"concept_id": 19073877, "domain": "Drug"}]}]
+    scope = _drug_free_scope()
+    assert emit_capr(dict(scope, drug_free_lookback={}), drug_set)["messages"] == ["invalid_drug_free_lookback"]
+    assert emit_capr(dict(scope, drug_free_lookback={"days": 365}), drug_set)["messages"] == ["invalid_drug_free_lookback"]
+    mixed = [{"name": "example drug", "domain": "Drug", "items": [{"concept_id": 1, "domain": "Condition"}, {"concept_id": 2, "domain": "Observation"}]}]
+    assert emit_capr(scope, mixed)["messages"] == ["drug_free_lookback_requires_direct_drug_entry"]
+    with pytest.raises(ValueError):
+        PhenotypeMakeComputableInput(narrative_statement="new use", confirmed_scope=True, scope=dict(scope, drug_free_lookback=dict(scope["drug_free_lookback"], days=True)))
+
+
+def test_knowledge_expansion_cannot_silently_drop_preliminary_requirements():
+    from study_agent_mcp.tools.phenotype_make_computable import _fetch_knowledge
+    class KnowledgeMcp(_Mcp):
+        def call_tool(self, name, arguments):
+            if name == "phenotype_knowledge_fetch":
+                return _fetch_knowledge(arguments["topic_ids"])
+            return super().call_tool(name, arguments)
+    agent = StudyAgent(mcp_client=KnowledgeMcp())
+    calls = []
+    def fake(prompt, required_keys):
+        calls.append(prompt)
+        item = {"id": "rule", "text": "A required clinical rule", "kind": "other", "disposition": "needs_clarification"}
+        return LLMCallResult(status="ok", parsed_content={"status": "needs_clarification", "rationale": "Review", "warnings": [], "proposed_constraints": [item] if len(calls) == 1 else [], "knowledge_requests": ["entry_event_order"] if len(calls) == 1 else []})
+    agent._call_llm = fake
+    result = agent.run_phenotype_make_computable_flow("a required rule", scope_draft=True)
+    assert result["status"] == "unavailable"
+    assert result["error"] == "knowledge_expansion_lost_items"
+    assert "preliminary_draft" in calls[1]
+    assert "A required clinical rule" in calls[1]

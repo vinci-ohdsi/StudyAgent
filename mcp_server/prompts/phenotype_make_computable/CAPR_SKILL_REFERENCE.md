@@ -97,15 +97,13 @@ Format of the message:
    error.
 3. **Entry event limit** — enter the cohort at the *first* qualifying event only
    (`primaryCriteriaLimit = "First"`) or at *every* qualifying event (`"All"`)? "Patients with X"
-   alone does not answer this. An **incident / new-user / first-ever** cohort additionally needs
-   `firstOccurrence()` on the entry Query. When the entry event carries qualifying restrictions,
+   alone does not answer this. A **first-ever** cohort may require `firstOccurrence()` on the entry Query. A bounded new-user lookback is a different rule and must not be replaced by `firstOccurrence()` without user confirmation. When the entry event carries qualifying restrictions,
    confirm what "first" means: first event satisfying the full definition, or first raw event
    which must itself qualify (see the reference's "Fully define the index event in entry()").
    If the answer is `"All"`, set `expressionLimit = "All"` in `attrition()` too — leaving it
    `"First"` silently collapses back to one event per person (see the reference's
    code-generation conventions).
-4. **Prior observation / washout** — days of continuous observation required before index
-   (365 is a common convention).
+4. **Prior observation and drug-free lookback** — these are distinct decisions. Continuous observation alone does not exclude a recorded prior drug exposure. Confirm any required exclusion window, its event-start or overlap interpretation, and its boundaries separately.
 5. **Index-day boundary** — do "prior to index" windows include the index day
    (`eventStarts(..., 0)`) or exclude it (`eventStarts(..., -1)`)? Matters most for exclusions,
    where a same-day record may or may not disqualify.

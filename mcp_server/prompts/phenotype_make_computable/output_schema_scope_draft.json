@@ -5,6 +5,7 @@
   "additionalProperties": false,
   "required": ["status", "rationale", "warnings", "proposed_constraints"],
   "properties": {
+    "knowledge_requests": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
     "status": {"enum": ["supported", "needs_clarification", "not_expressible"]},
     "pattern": {"enum": ["single_direct_entry", "drug_with_supporting_condition", "condition_with_visit_restriction"]},
     "index_event": {"type": "string", "maxLength": 300},
@@ -44,7 +45,7 @@
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 80},
           "text": {"type": "string", "minLength": 1, "maxLength": 500},
-          "field": {"enum": ["index_event", "domain", "entry_limit", "prior_observation", "vocabulary_restriction", "supporting_condition", "visit_overlap", "other"]}
+          "field": {"enum": ["index_event", "domain", "entry_limit", "prior_observation", "vocabulary_restriction", "supporting_condition", "visit_overlap", "drug_free_lookback", "other"]}
         }
       }
     },

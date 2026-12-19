@@ -65,6 +65,7 @@ def test_register_all_tools() -> None:
         "cohort_methods_prompt_bundle",
         "workflow_context_dialogue",
         "phenotype_make_computable_prompt_bundle",
+        "phenotype_knowledge_fetch",
         "phenotype_make_computable_emit",
         "phenotype_make_computable_validate",
         "concept_set_expression_validate",

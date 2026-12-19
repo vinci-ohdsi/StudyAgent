@@ -1,0 +1,26 @@
+{
+  "version": "1",
+  "topics": [
+    {
+      "id": "observation_and_drug_free_window",
+      "version": "1",
+      "summary": "Continuous observation, prior recorded exposure and drug-free windows.",
+      "essential": "Prior continuous observation is time observable, not an absence of drug exposure. First qualifying event alone does not ensure a drug-free lookback. Confirm the drug set, duration, record-start versus overlap rule and index-day boundary.",
+      "detail": "A candidate may be the first eligible event after 365 days of observation even when another drug exposure occurred earlier in those 365 days. A separate exclusion of matching prior exposure records is required. Records may be incomplete; observation does not establish use outside available data. The guided rule requires observation covering its entire window and uses the reviewed index drug concept set. Window ends on day -1. Do not choose durations or clinical policies for the user.",
+      "sources": [
+        "https://ohdsi.github.io/CommonDataModel/cdm54.html#observation_period",
+        "https://ohdsi.github.io/Capr/reference/entry.html"
+      ]
+    },
+    {
+      "id": "entry_event_order",
+      "version": "1",
+      "summary": "Event qualification, observation, first selection, and eligibility order.",
+      "essential": "First qualifying event is selected after the entry query and required observation. A prior exposure exclusion must be applied to each candidate before selecting the first qualifying event when that is the intended rule.",
+      "detail": "If an initial event fails an exclusion, selecting first before testing that exclusion can discard a person rather than evaluate a later event. Distinguish first raw event from first event satisfying all entry requirements. A record that starts in a window differs from an exposure interval that overlaps it. For this guided rule, index day is excluded from the prior window.",
+      "sources": [
+        "https://ohdsi.github.io/Capr/reference/entry.html"
+      ]
+    }
+  ]
+}
