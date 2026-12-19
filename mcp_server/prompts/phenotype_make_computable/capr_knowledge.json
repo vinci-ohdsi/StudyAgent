@@ -1,0 +1,580 @@
+{
+  "version": "1",
+  "documents": [
+    {
+      "id": "reference",
+      "version": "1",
+      "sections": [
+        {
+          "id": "reference.capr-r-package-llm-reference",
+          "heading": "Capr R Package — LLM Reference",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "# Capr R Package — LLM Reference\n\nReference for generating OHDSI cohort definitions with the **Capr** R package.\nEvery signature, enum value, and example in this document was checked against \nthe package source; do not use functions or arguments not listed here.\n\n"
+        },
+        {
+          "id": "reference.overview",
+          "heading": "Overview",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "## Overview\n\nCapr (Cohort definition Application Programming in R) builds OHDSI cohort definitions as R\nobjects and serializes them to Atlas-compatible JSON. A cohort definition is assembled from four\ncomponents:\n\n```\nCohort                  <- cohort()\n├── CohortEntry         <- entry()       index event(s) + required observation window\n├── CohortAttrition     <- attrition()   named inclusion/exclusion rule groups\n├── CohortExit          <- exit()        end strategy + optional censoring events\n└── CohortEra           <- era()         era-collapse gap + optional study date window\n```\n\nThe building blocks inside those components:\n\n- **Query** — an event drawn from one OMOP CDM domain table, filtered by a concept set and\n  optional attributes (e.g. `conditionOccurrence(cs_t2dm)`). Queries are used as entry events,\n  inside criteria, and as censoring events.\n- **Criteria** — a Query wrapped with counting logic and a time window\n  (`atLeast(1, query, aperture)` / `atMost(...)` / `exactly(...)`).\n- **Group** — one or more Criteria/Groups combined with a logical operator\n  (`withAll()` / `withAny()` / `withAtLeast()` / `withAtMost()`). Attrition rules must be Groups.\n- **EventAperture** — the assessment window for a Criteria, built with\n  `duringInterval(eventStarts(a, b))`.\n\n"
+        },
+        {
+          "id": "reference.prerequisites",
+          "heading": "Prerequisites",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "## Prerequisites\n\n```r\nlibrary(Capr)\n```\n\n**Concept sets are pre-built.** Assume every concept set the cohort needs already exists in the\nsession as a `ConceptSet` S4 object (named `cs_*` in this document). Do not generate code that\nconstructs concept sets. Concept sets are referenced by passing the object itself — as the first\nargument (`conceptSet`) of a domain query constructor, as `conceptSet` in `drugExit()`, or as the\nargument of a source-concept / value-as-concept-set attribute.\n\nNo database connection is needed to build and serialize a cohort definition. A connection is\noptional everywhere it appears, used only to fill in concept names for Atlas display (see\n\"Recommend hydrating concept sets\" below).\n\n**Code-generation conventions.** Always make defaults explicit rather than relying on fallbacks:\n\n- Always pass `primaryCriteriaLimit` to `entry()` (don't rely on the `\"First\"` default).\n- Always pass `attrition` to `cohort()`, with an explicit `expressionLimit` — even when there are\n  no inclusion rules, use `attrition(expressionLimit = \"First\")`.\n- **`expressionLimit` follows `primaryCriteriaLimit`.** When `primaryCriteriaLimit = \"All\"`\n  (multiple episodes per person), set `expressionLimit = \"All\"` as well — leaving it `\"First\"`\n  silently collapses the cohort back to one event per person after the inclusion rules run,\n  defeating the point of `\"All\"` entry. Diverge only when the user explicitly asks for it (e.g.\n  \"of all qualifying events, keep each person's first that passes the inclusion rules\").\n- Always pass `exit` to `cohort()`, even when it's just `exit(endStrategy = observationExit())`.\n\n"
+        },
+        {
+          "id": "reference.agent-workflow",
+          "heading": "Agent Workflow",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "## Agent Workflow\n\nThe scope-question checklist (index event, domains, entry limit, washout, windows, exit) lives in\n`SKILL.md` Step 1, which requires sending it to the user before writing any code. The subsections\nbelow cover the design decisions that follow from those answers.\n\nWhen the definition involves more than one clinical event: events that must co-occur with,\nprecede, or follow the index, and that would disqualify a candidate if absent, belong as nested\ncriteria (`nestedWithAll()`/`nestedWithAny()`) on the entry Query (see \"Fully define the index\nevent in entry()\" below); events only evaluated after entry is already fixed belong in\n`attrition()`.\n\n"
+        },
+        {
+          "id": "reference.fully-define-the-index-event-in-entry",
+          "heading": "Fully define the index event in entry()",
+          "kind": "api_reference",
+          "scope_fields": [
+            "index_event",
+            "entry_limit",
+            "drug_free_lookback"
+          ],
+          "content": "### Fully define the index event in entry()\n\nEvery restriction that determines *which event can serve as the index* belongs inside `entry()`,\non the entry Query itself — as query attributes (`visitType()`, `valueAsNumber()`, `age()`, ...)\nor as correlated events via nested criteria (`nestedWithAll()` / `nestedWithAny()`). Attrition\nrules are not an alternative place to define the index event: each rule is evaluated against the\ncandidate events that *survive* `primaryCriteriaLimit`, relative to each candidate's date — so\nwhat a rule means depends on which events are still in play when it runs. Use `attrition()` to\nscreen those candidates (demographics, prior-history exclusions, washout conditions); use the\nentry Query to define what qualifies as an index event in the first place.\n\nWhy this matters: Circe applies limits in sequence — `primaryCriteriaLimit` selects among the\nraw entry events first, and only then are the attrition rules applied (with `expressionLimit`\nselecting among the survivors). So with `primaryCriteriaLimit = \"First\"` and a qualifying\nrestriction in `attrition()`, a person whose *first* raw event fails the restriction is dropped\nfrom the cohort entirely — even if a later event would have qualified. With the restriction on\nthe entry Query, that person correctly enters at their first *qualifying* event. Both\nconstructions compile, run, and look similar, but they define different cohorts.\n\n```r\n# Intent: index on the first stroke diagnosis that occurs during an inpatient visit\n\n# DO NOT — \"First\" picks the person's first raw dx before the rule runs; persons whose\n# first dx was outpatient are dropped entirely instead of indexing on a later inpatient dx\nentry(conditionOccurrence(cs_stroke), primaryCriteriaLimit = \"First\")\n# ... with an \"inpatient visit at index\" rule in attrition()\n\n# DO — the index event itself is \"stroke dx during an inpatient visit\";\n# \"First\" now selects the first event satisfying the full definition\nentry(\n  conditionOccurrence(\n    cs_stroke,\n    nestedWithAll(\n      atLeast(1, visit(cs_ipVisit),\n              duringInterval(eventStarts(-Inf, 0), endWindow = eventEnds(0, Inf)))\n    )\n  ),\n  primaryCriteriaLimit = \"First\"\n)\n```\n\nThe deliberate exception is screening a fixed index event: \"first-ever diagnosis, and exclude\nthe person if that first diagnosis wasn't inpatient\" — there the index is the first-ever event\n(`firstOccurrence()` on the entry Query), it is each person's only candidate, and the inpatient\nrequirement is correctly an attrition rule that accepts or rejects it. If the user's wording is\nambiguous between \"first qualifying event\" and \"first event, which must qualify\", **ask** — it\nchanges cohort membership.\n\n`entry()`'s `additionalCriteria`/`qualifiedLimit` can express event-level filtering too, but it\nis never needed: nested criteria on the entry Query cover the same logic with clearer semantics\n(see Anti-Patterns #2).\n\n"
+        },
+        {
+          "id": "reference.flag-when-capr-circe-is-the-wrong-tool",
+          "heading": "Flag when Capr/Circe is the wrong tool",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Flag when Capr/Circe is the wrong tool\n\nCapr compiles to Circe, which defines a single self-contained cohort. Some requests cannot — or\nshould not — be forced into one Circe definition. **This is a hard rule, not a tip: check every\nrequest against the signals below before writing any code, and when one matches, stop and tell\nthe user which part of their definition is not expressible — never silently deliver an\napproximation.** A cohort that compiles and runs but means something different from what the\nuser asked for is the worst possible outcome, because nothing will ever error. Signals:\n\n- **Set operations between cohorts** — \"in cohort A but never in cohort B\", overlap or union of\n  two populations. A Circe cohort cannot reference another cohort.\n- **Cross-event calculations** — change from baseline, cumulative dose, dose tapering, or any\n  comparison between values of two different events. Attribute filters apply to one event at a\n  time.\n- **Aggregate arithmetic across events** — sums, averages, min/max, or rates over a person's \n  events (\"mean HbA1c above 8\", \"total days supply over 90 in the year\"). Criteria can *count* events \n  (`atLeast`/`exactly`/`atMost`), but cannot aggregate their values.\n- **Ordinal/sequential event logic** beyond first occurrence — \"the second treatment era\",\n  \"the third hospitalization within a year\". Nested criteria can sometimes approximate these;\n  verify the logic carefully and say so if the translation is approximate.\n- **Deep nesting** — if a faithful translation needs more than about two levels of nested\n  groups, or many interacting inclusion rules, the definition may compile but be unreviewable\n  and hard to validate.\n\n**Recommended decomposition pattern:** split the logic into two or more simple Circe cohorts —\neach one cleanly expressible in Capr — and combine the generated cohort tables downstream with\nSQL (set operations, sequencing, and cross-event arithmetic are all straightforward there).\nTell the user which parts fit Capr and which need SQL, propose the split, and generate the Capr\nportions once they agree.\n\n"
+        },
+        {
+          "id": "reference.recommend-hydrating-concept-sets-when-the-user-has-a-database-connection",
+          "heading": "Recommend hydrating concept sets when the user has a database connection",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Recommend hydrating concept sets when the user has a database connection\n\nA `ConceptSet` built directly with `cs()` only has `concept_id` populated — `concept_name`,\n`domain_id`, `vocabulary_id`, etc. are left blank. The same applies to ids-based attributes like\n`measurementUnit()`, `visitType()`, and the other type/provenance filters when called without a\nconnection. The generated cohort JSON is still fully valid and produces correct SQL, but Atlas's\nUI has nothing to display for those blank fields, which makes the cohort harder for a human to\nread/review there. This comes up most for small inline concept sets and attribute ids — larger,\npre-built concept sets (see Prerequisites) are usually already sourced from Atlas or ATHENA and\nalready carry full concept details.\n\nIf the user has (or can get) a live OMOP CDM database connection, tell them they can \"hydrate\" any\n`ConceptSet` with real vocabulary details before compiling:\n\n```r\nconceptSet <- getConceptSetDetails(conceptSet, con, vocabularyDatabaseSchema = \"cdm_schema\")\n```\n\nFor the ids-based attributes (`measurementUnit()`, `visitType()`, etc.), pass\n`connection`/`vocabularyDatabaseSchema` directly to the attribute function instead. When the\ngenerated cohort uses any ids-based attribute and the user wants hydration, don't just mention\nit — update the code: add optional `connection = NULL, vocabularyDatabaseSchema = NULL`\nparameters to the cohort function and pass them through to those attribute calls (concept-set\nparameters need no code change; the user hydrates them at the call site).\n\nThis fills in the blank fields from the `concept` table so Atlas shows real names. It's optional —\ndon't insist on it or block on generating code without it — but mention it whenever you build a\n`cs()` concept set that would otherwise compile with blank concept metadata.\n\n"
+        },
+        {
+          "id": "reference.api-reference",
+          "heading": "API Reference",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "## API Reference\n\n**Type notation used below:**\n`ConceptSet` — pre-built S4 concept set object. `Query` — from a domain query constructor.\n`Criteria` — from `exactly()`/`atLeast()`/`atMost()`. `Group` — from `withAll()`/`withAny()`/\n`withAtLeast()`/`withAtMost()`. `EventWindow` — from `eventStarts()`/`eventEnds()`.\n`EventAperture` — from `duringInterval()`. `opAttribute` — from a comparison operator\n(`lt`/`lte`/`gt`/`gte`/`eq`/`bt`/`nbt`); comes in `opAttributeInteger`, `opAttributeNumeric`, and\n`opAttributeDate` variants.\n\n"
+        },
+        {
+          "id": "reference.top-level-assembly",
+          "heading": "Top-Level Assembly",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Top-Level Assembly\n\n| Function | Description |\n|---|---|\n| `cohort(entry, attrition, exit, era)` | Assemble a complete `Cohort` object from its four components |\n| `entry(..., observationWindow, primaryCriteriaLimit, additionalCriteria, qualifiedLimit)` | Define the index event(s) and qualifying conditions |\n| `attrition(..., expressionLimit)` | Define named inclusion/exclusion rule groups |\n| `exit(endStrategy, censor)` | Wrap an end strategy and optional censoring criteria |\n| `era(eraDays, studyStartDate, studyEndDate)` | Set era-collapse padding and optional study date window |\n\n"
+        },
+        {
+          "id": "reference.cohort-entry-attrition-null-exit-null-era-null",
+          "heading": "`cohort(entry, attrition = NULL, exit = NULL, era = NULL)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `cohort(entry, attrition = NULL, exit = NULL, era = NULL)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `entry` | `CohortEntry` | — | Required |\n| `attrition` | `CohortAttrition` or `NULL` | `NULL` | Pass explicitly per conventions above |\n| `exit` | `CohortExit` or `NULL` | `NULL` | If `NULL`, defaults to `observationExit()`; pass explicitly |\n| `era` | `CohortEra` or `NULL` | `NULL` | If `NULL`, defaults to `era(eraDays = 0L)` |\n\n**Returns:** `Cohort` S4 object.\n\n"
+        },
+        {
+          "id": "reference.cohort-entry",
+          "heading": "Cohort Entry",
+          "kind": "api_reference",
+          "scope_fields": [
+            "index_event",
+            "entry_limit",
+            "prior_observation"
+          ],
+          "content": "### Cohort Entry\n\n"
+        },
+        {
+          "id": "reference.entry-observationwindow-continuousobservation-0l-0l-primarycriterialimit",
+          "heading": "`entry(..., observationWindow = continuousObservation(0L, 0L), primaryCriteriaLimit = c(\"First\", \"All\", \"Last\"), additionalCriteria = NULL, qualifiedLimit = NULL)`",
+          "kind": "api_reference",
+          "scope_fields": [
+            "index_event",
+            "entry_limit",
+            "prior_observation"
+          ],
+          "content": "#### `entry(..., observationWindow = continuousObservation(0L, 0L), primaryCriteriaLimit = c(\"First\", \"All\", \"Last\"), additionalCriteria = NULL, qualifiedLimit = NULL)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `...` | `Query` | — | One or more index event Queries. Multiple Queries are OR'd — each is an alternative qualifying entry path |\n| `observationWindow` | `ObservationWindow` | `continuousObservation(0L, 0L)` | Required continuous observation before/after index |\n| `primaryCriteriaLimit` | `character` | `\"First\"` | Which qualifying events enter the cohort. One of `\"First\"`, `\"All\"`, `\"Last\"` |\n| `additionalCriteria` | `Group` or `NULL` | `NULL` | Avoid — restrict the entry Query itself with attributes/nested criteria instead (see Anti-Patterns #2) |\n| `qualifiedLimit` | `character` or `NULL` | `NULL` | One of `\"First\"`, `\"All\"`, `\"Last\"`. Required when `additionalCriteria` is non-`NULL`; a no-op otherwise (see Anti-Patterns #3) |\n\n**Returns:** `CohortEntry`.\n\n"
+        },
+        {
+          "id": "reference.continuousobservation-priordays-0l-postdays-0l",
+          "heading": "`continuousObservation(priorDays = 0L, postDays = 0L)`",
+          "kind": "api_reference",
+          "scope_fields": [
+            "prior_observation"
+          ],
+          "content": "#### `continuousObservation(priorDays = 0L, postDays = 0L)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `priorDays` | `integer` | `0L` | Min observation days before cohort index |\n| `postDays` | `integer` | `0L` | Min observation days after cohort index |\n\n**Returns:** `ObservationWindow`.\n\n"
+        },
+        {
+          "id": "reference.inclusion-criteria-attrition",
+          "heading": "Inclusion Criteria (Attrition)",
+          "kind": "api_reference",
+          "scope_fields": [
+            "entry_limit",
+            "drug_free_lookback"
+          ],
+          "content": "### Inclusion Criteria (Attrition)\n\n"
+        },
+        {
+          "id": "reference.attrition-expressionlimit-c-first-all-last",
+          "heading": "`attrition(..., expressionLimit = c(\"First\", \"All\", \"Last\"))`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `attrition(..., expressionLimit = c(\"First\", \"All\", \"Last\"))`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `...` | **Named** `Group` objects | — | Each named argument is one inclusion rule; the name is the rule's label. Zero groups is valid. Every rule must be a `Group`, never a bare `Criteria` (see Anti-Patterns #1) |\n| `expressionLimit` | `character` | `\"First\"` | Which events satisfying all inclusion rules enter the cohort. One of `\"First\"`, `\"All\"`, `\"Last\"` |\n\n**Returns:** `CohortAttrition`.\n**Usage:** `attrition(\"Prior T2DM\" = withAll(...), \"No prior insulin\" = withAll(...), expressionLimit = \"First\")`\n\n"
+        },
+        {
+          "id": "reference.cohort-exit",
+          "heading": "Cohort Exit",
+          "kind": "api_reference",
+          "scope_fields": [
+            "exit_strategy"
+          ],
+          "content": "### Cohort Exit\n\n"
+        },
+        {
+          "id": "reference.exit-endstrategy-censor-null",
+          "heading": "`exit(endStrategy, censor = NULL)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `exit(endStrategy, censor = NULL)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `endStrategy` | `ObservationExit`, `DrugExposureExit`, or `FixedDurationExit` | `observationExit()` | How the cohort end date is computed |\n| `censor` | `CensoringCriteria` or `NULL` | `NULL` | From `censoringEvents()`; events that cut the cohort episode short |\n\n**Returns:** `CohortExit`.\n\n"
+        },
+        {
+          "id": "reference.end-strategies",
+          "heading": "End strategies",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### End strategies\n\nPassed as `endStrategy` to `exit()`.\n\n| Function | Description |\n|---|---|\n| `observationExit()` | Exit at end of continuous observation (default) |\n| `fixedExit(index, offsetDays)` | Exit `offsetDays` days after event start or end |\n| `drugExit(conceptSet, persistenceWindow, surveillanceWindow, daysSupplyOverride)` | Exit at end of continuous drug era |\n\n##### `observationExit()`\n\nNo parameters. **Returns:** `ObservationExit` (serializes as an empty `EndStrategy` in JSON).\n\n##### `fixedExit(index = c(\"startDate\", \"endDate\"), offsetDays)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `index` | `character` | `\"startDate\"` | `\"startDate\"` or `\"endDate\"` |\n| `offsetDays` | `numeric` | **Required — no default** | Coerced to `integer` |\n\n**Returns:** `FixedDurationExit`.\n\n##### `drugExit(conceptSet, persistenceWindow = 0L, surveillanceWindow = 0L, daysSupplyOverride = NULL)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `conceptSet` | `ConceptSet` | — | Drug ingredient concept set |\n| `persistenceWindow` | `integer` | `0L` | Max gap in days between drug records when building the era |\n| `surveillanceWindow` | `integer` | `0L` | Days added to end of era before exit |\n| `daysSupplyOverride` | `integer` or `NULL` | `NULL` | Force a fixed days supply; `NULL` = use actual |\n\n**Returns:** `DrugExposureExit`.\n\n"
+        },
+        {
+          "id": "reference.censoringevents",
+          "heading": "`censoringEvents(...)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `censoringEvents(...)`\n\n`...`: one or more `Query` objects. Any occurrence of these events ends the cohort episode early.\n**Returns:** `CensoringCriteria`. Pass as `censor` in `exit()`.\n\n"
+        },
+        {
+          "id": "reference.era-logic",
+          "heading": "Era Logic",
+          "kind": "api_reference",
+          "scope_fields": [
+            "era_days"
+          ],
+          "content": "### Era Logic\n\n"
+        },
+        {
+          "id": "reference.era-eradays-0l-studystartdate-null-studyenddate-null",
+          "heading": "`era(eraDays = 0L, studyStartDate = NULL, studyEndDate = NULL)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `era(eraDays = 0L, studyStartDate = NULL, studyEndDate = NULL)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `eraDays` | `integer` | `0L` | Max gap in days between neighboring cohort episodes when collapsing them into eras |\n| `studyStartDate` | `Date` or `NULL` | `NULL` | Left-censor cohort era start dates to this date |\n| `studyEndDate` | `Date` or `NULL` | `NULL` | Right-censor cohort era end dates to this date |\n\n**Returns:** `CohortEra`.\n\n"
+        },
+        {
+          "id": "reference.query-constructors",
+          "heading": "Query Constructors",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Constructors\n\nOne constructor per OMOP CDM domain table. All take `conceptSet` as the first argument plus zero\nor more attribute objects via `...`. `conceptSet` is **required with no default** — pass\n`conceptSet = NULL` explicitly if no concept filter is needed. Exceptions: `death()` defaults to\n`NULL`; `observationPeriod()` has no `conceptSet` argument at all.\n\n| Function | OMOP table | `conceptSet` | Notes |\n|---|---|---|---|\n| `conditionOccurrence(conceptSet, ...)` | CONDITION_OCCURRENCE | Required | |\n| `conditionEra(conceptSet, ...)` | CONDITION_ERA | Required | Prefer `conditionOccurrence` unless the user asks for eras |\n| `drugExposure(conceptSet, ...)` | DRUG_EXPOSURE | Required | |\n| `drugEra(conceptSet, ...)` | DRUG_ERA | Required | Prefer `drugExposure` unless the user asks for eras |\n| `doseEra(conceptSet, ...)` | DOSE_ERA | Required | |\n| `measurement(conceptSet, ...)` | MEASUREMENT | Required | |\n| `observation(conceptSet, ...)` | OBSERVATION | Required | |\n| `procedure(conceptSet, ...)` | PROCEDURE | Required | |\n| `visit(conceptSet, ...)` | VISIT_OCCURRENCE | Required | The *kind* of visit (inpatient, outpatient, ER) is the ConceptSet (`visit_concept_id`) — never `visitType()`, which is provenance here (see \"Query Attributes — Type / Status\") |\n| `visitDetail(conceptSet, ...)` | VISIT_DETAIL | Required | Prefer `visit` unless the user asks for visit detail |\n| `deviceExposure(conceptSet, ...)` | DEVICE_EXPOSURE | Required | |\n| `specimen(conceptSet, ...)` | SPECIMEN | Required | |\n| `death(conceptSet = NULL, ...)` | DEATH | Optional | |\n| `observationPeriod(...)` | OBSERVATION_PERIOD | None | |\n\n**Returns:** `Query` (all constructors).\n**Domain mismatch:** if the concept set contains concepts whose `domain_id` doesn't match the\nquery domain (e.g. Drug concepts inside `conditionOccurrence()`), Capr issues a warning — not an\nerror. Match the constructor to the concept set's domain.\n\n"
+        },
+        {
+          "id": "reference.criteria-constructors",
+          "heading": "Criteria Constructors",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Criteria Constructors\n\nWrap a Query with an occurrence count and an assessment window.\n\n| Function | Description |\n|---|---|\n| `exactly(x, query, aperture, distinct, countColumn)` | Require exactly `x` occurrences of `query` within `aperture` |\n| `atLeast(x, query, aperture, distinct, countColumn)` | Require at least `x` occurrences |\n| `atMost(x, query, aperture, distinct, countColumn)` | Require at most `x` occurrences |\n\nAll three share one signature:\n\n"
+        },
+        {
+          "id": "reference.exactly-x-query-aperture-duringinterval-eventstarts-inf-inf-distinct-na-",
+          "heading": "`exactly(x, query, aperture = duringInterval(eventStarts(-Inf, Inf)), distinct = NA, countColumn = NA_character_)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `exactly(x, query, aperture = duringInterval(eventStarts(-Inf, Inf)), distinct = NA, countColumn = NA_character_)`\n"
+        },
+        {
+          "id": "reference.atleast-x-query-aperture-distinct-na-countcolumn-na-character",
+          "heading": "`atLeast(x, query, aperture = ..., distinct = NA, countColumn = NA_character_)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `atLeast(x, query, aperture = ..., distinct = NA, countColumn = NA_character_)`\n"
+        },
+        {
+          "id": "reference.atmost-x-query-aperture-distinct-na-countcolumn-na-character",
+          "heading": "`atMost(x, query, aperture = ..., distinct = NA, countColumn = NA_character_)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `atMost(x, query, aperture = ..., distinct = NA, countColumn = NA_character_)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `x` | `integer` | — | Number of occurrences required (`exactly(0, ...)` expresses absence) |\n| `query` | `Query` | — | |\n| `aperture` | `EventAperture` | `duringInterval(eventStarts(-Inf, Inf))` | Time window in which to look for the event |\n| `distinct` | `logical` | `NA` | `NA`/`FALSE` = count all occurrences; `TRUE` = count distinct by `countColumn` |\n| `countColumn` | `character` | `NA_character_` | Required if `distinct = TRUE`. One of `\"DOMAIN_CONCEPT\"`, `\"START_DATE\"`, `\"VISIT_ID\"` |\n\n**Returns:** `Criteria`.\n\n"
+        },
+        {
+          "id": "reference.assessment-windows-eventaperture",
+          "heading": "Assessment Windows (EventAperture)",
+          "kind": "api_reference",
+          "scope_fields": [
+            "drug_free_lookback",
+            "prior_observation"
+          ],
+          "content": "### Assessment Windows (EventAperture)\n\n"
+        },
+        {
+          "id": "reference.duringinterval-startwindow-endwindow-null-restrictvisit-false-ignoreobse",
+          "heading": "`duringInterval(startWindow, endWindow = NULL, restrictVisit = FALSE, ignoreObservationPeriod = FALSE)`",
+          "kind": "api_reference",
+          "scope_fields": [
+            "drug_free_lookback"
+          ],
+          "content": "#### `duringInterval(startWindow, endWindow = NULL, restrictVisit = FALSE, ignoreObservationPeriod = FALSE)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `startWindow` | `EventWindow` | — | Window in which the event must **start**; build with `eventStarts()` |\n| `endWindow` | `EventWindow` or `NULL` | `NULL` | Window in which the event must **end**; build with `eventEnds()` |\n| `restrictVisit` | `logical` | `FALSE` | `TRUE` = event must occur during the same visit as the index event |\n| `ignoreObservationPeriod` | `logical` | `FALSE` | `TRUE` = allow events outside the index event's observation period |\n\n**Returns:** `EventAperture`.\n\n"
+        },
+        {
+          "id": "reference.eventstarts-a-b-index-c-startdate-enddate-eventends-a-b-index",
+          "heading": "`eventStarts(a, b, index = c(\"startDate\", \"endDate\"))` / `eventEnds(a, b, index = ...)`",
+          "kind": "api_reference",
+          "scope_fields": [
+            "drug_free_lookback"
+          ],
+          "content": "#### `eventStarts(a, b, index = c(\"startDate\", \"endDate\"))` / `eventEnds(a, b, index = ...)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `a` | `numeric` | — | Left bound, signed days relative to index (negative = before index). `-Inf` = all time before |\n| `b` | `numeric` | — | Right bound, signed days relative to index (positive = after). `Inf` = all time after |\n| `index` | `character` | `\"startDate\"` | Anchor the window on the index event's `\"startDate\"` or `\"endDate\"` |\n\n**Returns:** `EventWindow`.\n\n**Sign convention:** `0` means the index date itself. `eventStarts(-365, 0)` = \"from 365 days\nbefore index up to and including the index date\"; use `b = -1` to exclude the index date\n(strictly before). Common windows:\n\n```r\nduringInterval(eventStarts(-Inf, 0))       # any time on or before index\nduringInterval(eventStarts(-Inf, -1))      # any time strictly before index\nduringInterval(eventStarts(-365, -1))      # within 365 days before index, excluding index day\nduringInterval(eventStarts(0, Inf))        # on index or any time after\nduringInterval(eventStarts(-Inf, Inf))     # all time (the default)\n```\n\n**Occurrence in a window vs. actual overlap.** A `startWindow` alone only constrains where the\nrelated event *starts* — it says nothing about the event's end date. To require the related\nevent to genuinely overlap the index event (its interval covers the index date, e.g. \"during an\ninpatient stay\"), combine both windows:\n\n```r\n# related event starts on/before index AND ends on/after index = overlaps the index date\nduringInterval(startWindow = eventStarts(-Inf, 0), endWindow = eventEnds(0, Inf))\n```\n\nThese are different cohorts: \"visit starting in the 30 days before index\" admits a visit that\nended before index; \"visit overlapping index\" does not. `SKILL.md`'s checklist requires asking\nthe user which one they mean whenever a criterion is anchored to another event.\n\n"
+        },
+        {
+          "id": "reference.group-constructors",
+          "heading": "Group Constructors",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Group Constructors\n\nCombine `Criteria` and/or `Group` objects (they nest) with a logical operator. Demographic\nattributes (`age()`, `male()`, `female()`, `genderConcepts()`) may also be passed directly into a\nGroup — this is how demographic inclusion rules are expressed.\n\n| Function | Meaning |\n|---|---|\n| `withAll(...)` | All items must be satisfied (AND) |\n| `withAny(...)` | At least one item must be satisfied (OR) |\n| `withAtLeast(x, ...)` | At least `x` of the items must be satisfied |\n| `withAtMost(x, ...)` | At most `x` of the items must be satisfied |\n\n`x`: `integer`. **Returns:** `Group` (all four).\n\n"
+        },
+        {
+          "id": "reference.nested-correlated-criteria",
+          "heading": "Nested (Correlated) Criteria",
+          "kind": "api_reference",
+          "scope_fields": [
+            "drug_free_lookback",
+            "entry_limit"
+          ],
+          "content": "### Nested (Correlated) Criteria\n\nExpress sub-criteria evaluated relative to the **query's own event date** (not the cohort index\ndate). Pass the result as an attribute via `...` in a Query constructor.\n\n| Function | Meaning |\n|---|---|\n| `nestedWithAll(...)` | All sub-criteria must hold |\n| `nestedWithAny(...)` | Any sub-criterion must hold |\n| `nestedWithAtLeast(x, ...)` | At least `x` must hold |\n| `nestedWithAtMost(x, ...)` | At most `x` must hold |\n\n`...`: `Criteria` and/or `Group`; `x`: `integer`. **Returns:** `nestedAttribute` (all four).\n\n```r\n# Drug exposure event that itself has an HbA1c lab in the preceding 30 days\ndrugExposure(\n  conceptSet = cs_metformin,\n  nestedWithAll(\n    atLeast(1, measurement(conceptSet = cs_hba1c),\n            aperture = duringInterval(eventStarts(-30, 0)))\n  )\n)\n```\n\n"
+        },
+        {
+          "id": "reference.comparison-operators",
+          "heading": "Comparison Operators",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Comparison Operators\n\nUsed as the `op` argument of numeric and date attribute functions (e.g. `age(gte(18L))`). The\nreturned type follows the type of the value passed in.\n\n| Function | Meaning |\n|---|---|\n| `lt(x)` | `< x` |\n| `lte(x)` | `<= x` |\n| `gt(x)` | `> x` |\n| `gte(x)` | `>= x` |\n| `eq(x)` | `== x` |\n| `bt(x, y)` | between, inclusive: `x <= value <= y` |\n| `nbt(x, y)` | not between: `value < x` or `value > y` |\n\n**Type rules:** integer literal (`18L`) → `opAttributeInteger`; double (`18`, `18.0`) →\n`opAttributeNumeric`; `as.Date(\"2020-01-01\")` → `opAttributeDate`. For `bt`/`nbt`, `x` and `y`\nmust be the same type.\n\n"
+        },
+        {
+          "id": "reference.query-attributes-numeric",
+          "heading": "Query Attributes — Numeric",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Attributes — Numeric\n\nPattern: `f(op)` where `op` is an `opAttribute` from a comparison operator. Pass via `...` in a\ndomain query constructor. Each errors immediately if `op` is not an `opAttribute`.\n\n| Function | Returns `name =` | Recommended domain | CDM column |\n|---|---|---|---|\n| `age(op)` | `\"Age\"` | Any (also usable as a demographic in Groups) | age at event date |\n| `daysOfSupply(op)` | `\"DaysSupply\"` | `drugExposure` | `days_supply` |\n| `drugRefills(op)` | `\"Refills\"` | `drugExposure` | `refills` |\n| `drugQuantity(op)` | `\"Quantity\"` | `drugExposure` | `quantity` |\n| `valueAsNumber(op)` | `\"ValueAsNumber\"` | `measurement`, `observation` | `value_as_number` |\n| `rangeHigh(op)` | `\"RangeHigh\"` | `measurement` | `range_high` |\n| `rangeLow(op)` | `\"RangeLow\"` | `measurement` | `range_low` |\n| `rangeHighRatio(op)` | `\"RangeHighRatio\"` | `measurement` | `value_as_number / range_high` |\n| `occurrenceCount(op)` | `\"OccurrenceCount\"` | `conditionEra`, `drugEra` | rows rolled up into the era |\n| `eraLength(op)` | `\"EraLength\"` | `drugEra` | era length in days |\n| `doseValue(op)` | `\"DoseValue\"` | `doseEra` | dose value |\n\nEach returns an `opAttributeInteger` or `opAttributeNumeric` matching the type of `op`.\n\n"
+        },
+        {
+          "id": "reference.query-attributes-date",
+          "heading": "Query Attributes — Date",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Attributes — Date\n\n| Function | Description |\n|---|---|\n| `startDate(op, type)` | Filter by event start date; `type = \"occurrence\"` (default) or `\"era\"` |\n| `endDate(op, type)` | Filter by event end date; same `type` options |\n| `dateAdjustment(startWith, startOffset, endWith, endOffset)` | Shift the event's effective dates before criteria matching |\n| `firstOccurrence()` | Restrict to the first occurrence of the event in the patient's history. This is distinct from a bounded prior-exposure exclusion and must not be substituted for it without confirming intent. |\n\n"
+        },
+        {
+          "id": "reference.startdate-op-type-occurrence-enddate-op-type-occurrence",
+          "heading": "`startDate(op, type = \"occurrence\")` / `endDate(op, type = \"occurrence\")`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `startDate(op, type = \"occurrence\")` / `endDate(op, type = \"occurrence\")`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `op` | `opAttributeDate` | — | Must be a **date** `opAttribute`; use `lt/lte/gt/gte/eq/bt/nbt` on an `as.Date()` value |\n| `type` | `character` | `\"occurrence\"` | `\"occurrence\"` or `\"era\"` |\n\n`startDate`: `\"occurrence\"` → `name = \"OccurrenceStartDate\"`; `\"era\"` → `name = \"EraStartDate\"`.\n`endDate`: `\"occurrence\"` → `name = \"OccurrenceEndDate\"`; `\"era\"` → `name = \"EraEndDate\"`.\n**Usage:** `startDate(gt(as.Date(\"2010-01-01\")))`.\n\n"
+        },
+        {
+          "id": "reference.dateadjustment-startwith-start-date-startoffset-0l-endwith-end-date-endo",
+          "heading": "`dateAdjustment(startWith = \"START_DATE\", startOffset = 0L, endWith = \"END_DATE\", endOffset = 0L)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `dateAdjustment(startWith = \"START_DATE\", startOffset = 0L, endWith = \"END_DATE\", endOffset = 0L)`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `startWith` | `character` | `\"START_DATE\"` | `\"START_DATE\"` or `\"END_DATE\"` |\n| `startOffset` | `integer` | `0L` | Days to add to `startWith` |\n| `endWith` | `character` | `\"END_DATE\"` | `\"START_DATE\"` or `\"END_DATE\"` |\n| `endOffset` | `integer` | `0L` | Days to add to `endWith` |\n\n"
+        },
+        {
+          "id": "reference.firstoccurrence",
+          "heading": "`firstOccurrence()`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `firstOccurrence()`\n\nNo parameters. **Returns:** `logicAttribute` (`name = \"First\"`).\nFor **incident / new-user cohorts** (\"first ever diagnosis of X\", \"new users of Y\"), put\n`firstOccurrence()` on the entry Query — `primaryCriteriaLimit = \"First\"` alone is not enough,\nbecause it takes the first event *matching the criteria* rather than the first in the patient's\nhistory.\n\n**Fixed calendar-date entry:** attaching `startDate()` to `observationPeriod()` produces what\nAtlas calls a *user-defined period* — entry at a fixed calendar date instead of a clinical event.\nThere is no separate constructor; use this combination:\n\n```r\nobservationPeriod(startDate(eq(as.Date(\"2017-01-01\"))))                        # single fixed date\nobservationPeriod(startDate(bt(as.Date(\"2017-01-01\"), as.Date(\"2017-06-30\")))) # fixed date range\n```\n\n"
+        },
+        {
+          "id": "reference.query-attributes-type-status",
+          "heading": "Query Attributes — Type / Status",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Attributes — Type / Status\n\nRestrict events by their `*_type_concept_id` or status concept (record provenance, e.g. EHR vs.\nclaims). All share one signature and return a `conceptAttribute`. Only use type filters when the\nuser explicitly asks for provenance restriction.\n\n**Concept IDs are inputs, not knowledge.** The ids passed to these functions (and to\n`measurementUnit()`, `valueAsConcept()`, `providerSpecialtyConcepts()`) must come from the user.\nDo not supply concept ids from memory — vocabularies change and a plausible-but-wrong id\ngenerates a silently wrong cohort. If the user asks for e.g. \"inpatient visits only\" without\ngiving an id, ask for it or use a clearly marked placeholder with a comment telling the user to\nlook up the current id in ATHENA. (Ids in this document's examples were verified at the time of\nwriting.)\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `ids` | `integer` vector | — | Type/status concept IDs |\n| `connection` | DatabaseConnector connection or `NULL` | `NULL` | Optional — used only to look up concept names for Atlas display. Without it the attribute is built from the ids alone, which produces identical SQL |\n| `vocabularyDatabaseSchema` | `character` or `NULL` | `NULL` | Schema containing the `concept` table; only used with `connection` |\n\n| Function | Returns `conceptAttribute` with `name =` | CDM column filtered |\n|---|---|---|\n| `conditionType(ids, ...)` | `\"ConditionType\"` | `condition_type_concept_id` |\n| `conditionStatus(ids, ...)` | `\"ConditionStatus\"` | `condition_status_concept_id` |\n| `drugType(ids, ...)` | `\"DrugType\"` | `drug_type_concept_id` |\n| `visitType(ids, ...)` | `\"VisitType\"` | `visit_type_concept_id` on `visit()` queries; the linked visit's `visit_concept_id` on other domains — see note below |\n| `measurementType(ids, ...)` | `\"MeasurementType\"` | `measurement_type_concept_id` |\n| `observationType(ids, ...)` | `\"ObservationType\"` | `observation_type_concept_id` |\n| `procedureType(ids, ...)` | `\"ProcedureType\"` | `procedure_type_concept_id` |\n| `deathType(ids, ...)` | `\"DeathType\"` | `death_type_concept_id` |\n| `deviceType(ids, ...)` | `\"DeviceType\"` | `device_type_concept_id` |\n| `specimenType(ids, ...)` | `\"SpecimenType\"` | `specimen_type_concept_id` |\n| `observationPeriodType(ids, ...)` | `\"PeriodType\"` | `period_type_concept_id` |\n\n**`visitType()` means different things on different queries — never use it for care setting on\na `visit()` query.** Verified against generated Circe SQL:\n\n- On a **`visit()` query**, the ConceptSet filters `visit_concept_id` — the kind of visit\n  (inpatient, outpatient, ER, ...). `visitType()` filters `visit_type_concept_id`, which is\n  *provenance* (how the record was sourced, e.g. \"Visit derived from EHR\"), not care setting.\n  So \"inpatient visit\" is `visit(cs_ipVisit)` with the inpatient concept in the ConceptSet —\n  putting it in `visitType()` instead filters the wrong column and returns zero rows.\n- On a **non-visit domain query** (`conditionOccurrence()`, `drugExposure()`, ...),\n  `visitType()` joins to the event's linked visit and filters that visit's `visit_concept_id` —\n  there it *is* the care-setting filter (\"diagnosis recorded during an outpatient visit\"; see\n  Example 9). The alternative nested-criteria form (`nestedWithAll(atLeast(1, visit(cs), ...))`)\n  expresses temporal overlap with a visit rather than the record's own visit link.\n\n**Exclude flags** — pass alongside the matching type attribute to invert it into an exclusion:\n\n"
+        },
+        {
+          "id": "reference.conditiontypeexclude-exclude-false-measurementtypeexclude-exclude-false-",
+          "heading": "`conditionTypeExclude(exclude = FALSE)` / `measurementTypeExclude(exclude = FALSE)` / `deathTypeExclude(exclude = FALSE)` / `specimenTypeExclude(exclude = FALSE)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `conditionTypeExclude(exclude = FALSE)` / `measurementTypeExclude(exclude = FALSE)` / `deathTypeExclude(exclude = FALSE)` / `specimenTypeExclude(exclude = FALSE)`\n\n`exclude`: `logical`. `FALSE` = include the listed types (default); `TRUE` = exclude them.\n**Returns:** `keyValueAttribute`.\n\n"
+        },
+        {
+          "id": "reference.query-attributes-source-concepts-no-database-needed",
+          "heading": "Query Attributes — Source Concepts (no database needed)",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Attributes — Source Concepts (no database needed)\n\nRestrict an event by `*_source_concept_id` — used when standard-concept mapping is unreliable and\nthe cohort must match source codes (e.g. ICD-10-CM) directly. Each takes a single `ConceptSet`\nand errors if given anything else.\n\n| Function | Returns `conceptSetAttribute` with `name =` | CDM source column |\n|---|---|---|\n| `conditionSourceConcept(conceptSet)` | `\"ConditionSourceConcept\"` | `condition_source_concept_id` |\n| `drugSourceConcept(conceptSet)` | `\"DrugSourceConcept\"` | `drug_source_concept_id` |\n| `procedureSourceConcept(conceptSet)` | `\"ProcedureSourceConcept\"` | `procedure_source_concept_id` |\n| `observationSourceConcept(conceptSet)` | `\"ObservationSourceConcept\"` | `observation_source_concept_id` |\n| `measurementSourceConcept(conceptSet)` | `\"MeasurementSourceConcept\"` | `measurement_source_concept_id` |\n| `visitSourceConcept(conceptSet)` | `\"VisitSourceConcept\"` | `visit_source_concept_id` |\n| `visitDetailSourceConcept(conceptSet)` | `\"VisitDetailSourceConcept\"` | `visit_detail_source_concept_id` |\n\n"
+        },
+        {
+          "id": "reference.query-attributes-measurement-observation-values",
+          "heading": "Query Attributes — Measurement / Observation Values",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Attributes — Measurement / Observation Values\n\nMeasurement and observation values may present in the database as numeric values\n(`value_as_number`), strings (`value_as_string`), or concept IDs (`value_as_concept_id`).\nMeasurements may also be filtered by unit of measure.\n\n| Function | Description |\n|---|---|\n| `valueAsNumber(op)` | Filter by `value_as_number` (see numeric table above) |\n| `valueAsConcept(ids, ...)` | Filter by `value_as_concept_id` using raw concept IDs |\n| `valueAsConceptSet(conceptSet)` | Filter by `value_as_concept_id` using a `ConceptSet` |\n| `valueAsString(text, op)` | Filter `observation.value_as_string` |\n| `measurementUnit(ids, ...)` | Filter by unit concept |\n\n"
+        },
+        {
+          "id": "reference.valueasconcept-ids-connection-null-vocabularydatabaseschema-null",
+          "heading": "`valueAsConcept(ids, connection = NULL, vocabularyDatabaseSchema = NULL)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `valueAsConcept(ids, connection = NULL, vocabularyDatabaseSchema = NULL)`\n\nSame optional-connection signature as the Type / Status attributes above.\n**Returns:** `conceptAttribute` with `name = \"ValueAsConcept\"`.\n\n"
+        },
+        {
+          "id": "reference.valueasconceptset-conceptset",
+          "heading": "`valueAsConceptSet(conceptSet)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `valueAsConceptSet(conceptSet)`\n\n`conceptSet`: `ConceptSet` object.\n**Returns:** `conceptSetAttribute` with `name = \"ValueAsConcept\"`. Serializes as an array of\nConcept objects in JSON (not a `CodesetId`).\n\n"
+        },
+        {
+          "id": "reference.valueasstring-text-op-contains",
+          "heading": "`valueAsString(text, op = \"contains\")`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `valueAsString(text, op = \"contains\")`\n\n| Param | Type | Default | Notes |\n|---|---|---|---|\n| `text` | `character` | — | String to match against `value_as_string` |\n| `op` | `character` | `\"contains\"` | One of `\"contains\"` (LIKE `%text%`), `\"starts\"`, `\"ends\"`, `\"equals\"` |\n\n**Returns:** `valueAsStringAttribute`. Use with `observation()`.\n\n"
+        },
+        {
+          "id": "reference.measurementunit-ids-connection-null-vocabularydatabaseschema-null",
+          "heading": "`measurementUnit(ids, connection = NULL, vocabularyDatabaseSchema = NULL)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `measurementUnit(ids, connection = NULL, vocabularyDatabaseSchema = NULL)`\n\nSame optional-connection signature as the Type / Status attributes above. `ids` is an integer\nvector of unit concept IDs (e.g. `measurementUnit(8554L)` for percent) and is the only supported\ninput — no `ConceptSet`, no unit strings (e.g. `measurementUnit(\"%\")`), even though older Capr\nversions accepted those; errors on anything else.\n**Returns:** `conceptAttribute` with `name = \"Unit\"`. Use with `measurement()`.\n\n"
+        },
+        {
+          "id": "reference.query-attributes-visit",
+          "heading": "Query Attributes — Visit",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Query Attributes — Visit\n\n"
+        },
+        {
+          "id": "reference.providerspecialtyconcepts",
+          "heading": "`providerSpecialtyConcepts(...)`",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "#### `providerSpecialtyConcepts(...)`\n\nRestrict a `visit()` by the specialty of the provider conducting the visit.\n`...`: integer concept IDs for the desired provider specialties.\n**Returns:** `conceptAttribute` with `name = \"ProviderSpecialty\"`. Use inside `visit()`.\n\n"
+        },
+        {
+          "id": "reference.demographics",
+          "heading": "Demographics",
+          "kind": "api_reference",
+          "scope_fields": [],
+          "content": "### Demographics\n\nUsed **directly inside a Group** (typically in `attrition()`) to express demographic inclusion\nrules, or via `...` in a query constructor to filter a specific event by patient age/gender.\n\n| Function | Description |\n|---|---|\n| `age(op)` | Patient age; `op` from a comparison operator, e.g. `age(gte(18L))` |\n| `male()` | Male patients (gender concept 8507). No parameters |\n| `female()` | Female patients (gender concept 8532). No parameters |\n| `genderConcepts(...)` | One or more gender concept IDs (integers, coerced with `as.integer()`) |\n\n`male()`, `female()`, and `genderConcepts()` each return a `conceptAttribute` with\n`name = \"Gender\"`.\n\n```r\nattrition(\n  \"adult males\" = withAll(male(), age(gte(18L))),\n  expressionLimit = \"First\"\n)\n```\n\n"
+        },
+        {
+          "id": "reference.worked-examples",
+          "heading": "Worked Examples",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "## Worked Examples\n\nAll examples assume concept sets named `cs_*` already exist in the session as `ConceptSet`\nobjects.\n\n"
+        },
+        {
+          "id": "reference.1-simple-entry-event-single-concept-set-single-domain",
+          "heading": "1. Simple entry event (single concept set, single domain)",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 1. Simple entry event (single concept set, single domain)\n\n**Intent:** Persons with GI bleed, entering the cohort at the start of their first GI bleed\ncondition occurrence and exiting at the end of continuous observation.\n\n```r\ngiBleedCohort <- cohort(\n  entry = entry(\n    conditionOccurrence(cs_giBleed),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** the minimal cohort skeleton; `attrition()` with zero groups (valid when there\nare no inclusion rules, `expressionLimit` still explicit).\n\n"
+        },
+        {
+          "id": "reference.2-entry-required-inclusion-criteria-prior-observation-lab-value",
+          "heading": "2. Entry + required inclusion criteria (prior observation + lab value)",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 2. Entry + required inclusion criteria (prior observation + lab value)\n\n**Intent:** Persons with type 2 diabetes, entering at their first T2DM diagnosis, restricted to\nthose with at least 365 days of prior continuous observation and an HbA1c value below 5.7%\nrecorded any time before index; exit at end of continuous observation.\n\n```r\ncd <- cohort(\n  entry = entry(\n    conditionOccurrence(cs_t2dm),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    '365d OP' = withAll(\n      exactly(1,\n              observationPeriod(),\n              duringInterval(eventStarts(-Inf, -365), eventEnds(0, Inf))\n      )\n    ),\n    'abnormal hba1c' = withAll(\n      atLeast(1,\n              measurement(\n                cs_hba1c,\n                valueAsNumber(lt(5.7)),\n                measurementUnit(8554L)),  # percent\n              duringInterval(eventStarts(-Inf, -1))\n      )\n    ),\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** named attrition Groups; `observationPeriod()` (no `conceptSet` argument) to\nrequire prior observation; `measurement()` with `valueAsNumber()` + `measurementUnit()`.\n\n"
+        },
+        {
+          "id": "reference.3-entry-absence-criteria-no-prior-related-diagnosis",
+          "heading": "3. Entry + absence criteria (no prior related diagnosis)",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 3. Entry + absence criteria (no prior related diagnosis)\n\n**Intent:** Persons with type 2 diabetes, entering at their first T2DM diagnosis, require ≥365 days of\nprior observation, exclude anyone with a type 1 or secondary diabetes diagnosis at any time on or\nbefore index; exit at end of continuous observation.\n\n```r\nch <- cohort(\n  entry = entry(\n    conditionOccurrence(cs_t2dm),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    '365d OP' = withAll(\n      exactly(1,\n              observationPeriod(),\n              duringInterval(eventStarts(-Inf, -365), eventEnds(0, Inf))\n      )\n    ),\n    't1d' = withAll(\n      exactly(0, conditionOccurrence(cs_t1dm), duringInterval(eventStarts(-Inf, 0)))\n    ),\n    'secondaryDiabetes' = withAll(\n      exactly(0, conditionOccurrence(cs_secondaryDiabetes), duringInterval(eventStarts(-Inf, 0)))\n    ),\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** absence/exclusion via `exactly(0, ...)`; multiple named attrition rules.\n\n"
+        },
+        {
+          "id": "reference.4-demographic-criteria-age-gender",
+          "heading": "4. Demographic criteria (age, gender)",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 4. Demographic criteria (age, gender)\n\n**Intent:** Persons with type 2 diabetes, entering at their first T2DM diagnosis with ≥365 days\nof prior continuous observation, restricted to males aged 18 or older at index; exit at end of\ncontinuous observation.\n\n```r\ncd <- cohort(\n  entry = entry(\n    conditionOccurrence(cs_t2dm),\n    observationWindow = continuousObservation(365, 0),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    \"adult males\" = withAll(\n      male(),\n      age(gte(18))\n    ),\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** `observationWindow = continuousObservation(...)` as the simpler way to require\nprior observation; `male()` and `age()` passed directly into a Group as a demographic rule.\n\n"
+        },
+        {
+          "id": "reference.5-exit-strategy-variations-fixed-duration-drug-era-censoring",
+          "heading": "5. Exit strategy variations (fixed duration, drug era, censoring)",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 5. Exit strategy variations (fixed duration, drug era, censoring)\n\n**Intent:** Three ways to define a cohort's end date: (a) a fixed 30 days after entry; (b) the\nend of a continuous ACE-inhibitor exposure era allowing 30-day gaps, plus a 7-day surveillance\nbuffer; (c) end of observation, censored early if the person dies.\n\n```r\n# a) Exit 30 days after cohort start\nexit(endStrategy = fixedExit(index = \"startDate\", offsetDays = 30L))\n\n# b) Exit at the end of a continuous ACE inhibitor drug era\nexit(endStrategy = drugExit(conceptSet = cs_aceInhibitors,\n                            persistenceWindow = 30L,\n                            surveillanceWindow = 7L))\n\n# c) Exit at end of observation, censored early at death\nexit(\n  endStrategy = observationExit(),\n  censor = censoringEvents(death())\n)\n```\n\n**Demonstrates:** `fixedExit()`, `drugExit()`, `censoringEvents()` with a `death()` query. Plug\none of these into a `cohort()`'s `exit` argument.\n\n"
+        },
+        {
+          "id": "reference.6-nested-correlated-criteria",
+          "heading": "6. Nested/correlated criteria",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 6. Nested/correlated criteria\n\n**Intent:** Persons exposed to metformin, where the metformin exposure event itself must have an\nHbA1c measurement in the 30 days up to and including the exposure date — the lab check is tied to\nthat individual drug event, not the cohort index date.\n\n```r\ndrugExposure(\n  conceptSet = cs_metformin,\n  nestedWithAll(\n    atLeast(1, measurement(conceptSet = cs_hba1c),\n            aperture = duringInterval(eventStarts(-30, 0))\n    )\n  )\n)\n```\n\n**Demonstrates:** `nestedWithAll()` as a query attribute — sub-criteria anchored to the query's\nown event date. Use nesting when the temporal requirement is relative to the event; use\n`attrition()` when it's relative to the cohort index.\n\n"
+        },
+        {
+          "id": "reference.7-filtering-entry-events-with-a-co-occurring-event-via-attrition",
+          "heading": "7. Filtering entry events with a co-occurring event, via `attrition`",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 7. Filtering entry events with a co-occurring event, via `attrition`\n\n**Intent:** Persons with acute stroke, entering the cohort at each stroke diagnosis that\nco-occurs with an inpatient visit (from the day before the visit starts through the visit end);\neach qualifying episode exits 7 days after entry, and episodes within 180 days of each other are\ncollapsed into one era.\n\n```r\ncd <- cohort(\n  entry = entry(\n    conditionOccurrence(cs_stroke),\n    observationWindow = continuousObservation(0L, 0L),\n    primaryCriteriaLimit = \"All\"\n  ),\n  attrition = attrition(\n    \"has visit\" = withAny(\n      atLeast(1,\n        visit(cs_ipVisit),\n        duringInterval(startWindow = eventStarts(-Inf, 1, index = \"startDate\"),\n                       endWindow = eventEnds(0, Inf, index = \"startDate\")\n        )\n      )\n    ),\n    expressionLimit = \"All\"\n  ),\n  exit = exit(\n    endStrategy = fixedExit(index = \"startDate\", offsetDays = 7L)\n  ),\n  era = era(eraDays = 180L)\n)\n```\n\n**Demonstrates:** `primaryCriteriaLimit = \"All\"` + attrition with `expressionLimit` to filter\namong entry events — safe *here* because both limits are `\"All\"`, so no selection happens before\nthe rule runs; when the intent is \"first qualifying event\", define the qualifier on the entry\nQuery itself instead (see \"Fully define the index event in entry()\" and Anti-Patterns #2);\n`startWindow` + `endWindow` together to express \"event overlaps index\"; `era(eraDays = 180L)` to\nmerge nearby episodes.\n\n"
+        },
+        {
+          "id": "reference.8-source-concept-filtering",
+          "heading": "8. Source concept filtering",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 8. Source concept filtering\n\n**Intent:** Persons with lung fibrosis, entering at their first diagnosis identified by source\ncodes (e.g. ICD-10-CM) rather than mapped standard concepts, because the standard mapping is\nunreliable for this condition; exit at end of continuous observation.\n\n```r\ncd <- cohort(\n  entry = entry(\n    conditionOccurrence(\n      conceptSet = NULL,\n      conditionSourceConcept(cs_lungFibrosisSource)\n    ),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** `conceptSet = NULL` passed explicitly, with `conditionSourceConcept()` doing\nthe actual concept filtering against `condition_source_concept_id`.\n\n"
+        },
+        {
+          "id": "reference.9-multiple-entry-paths-with-a-nested-co-occurrence-requirement-2-outpati",
+          "heading": "9. Multiple entry paths with a nested co-occurrence requirement (\"2 outpatient, 1 inpatient\")",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 9. Multiple entry paths with a nested co-occurrence requirement (\"2 outpatient, 1 inpatient\")\n\n**Intent:** Persons with COPD, entering at the first qualifying diagnosis — either (a) an\noutpatient COPD diagnosis that is itself preceded by another outpatient COPD diagnosis in the\nprior 365 days, or (b) a single inpatient visit with COPD as the primary diagnosis; exit at end\nof continuous observation. (Translated from a real Atlas-exported definition; the classic\n\"2 outpatient or 1 inpatient\" algorithm.)\n\n```r\ncd <- cohort(\n  entry = entry(\n    # entry path (a): an outpatient COPD dx with a *prior* outpatient COPD dx\n    # in the preceding 365 days (i.e. \"2 outpatient\" occurrences)\n    conditionOccurrence(\n      cs_COPD,\n      visitType(9202L), # standard concept for OP visit\n      nestedWithAll(\n        atLeast(1,\n          conditionOccurrence(cs_COPD, visitType(9202L)),\n          aperture = duringInterval(\n            startWindow = eventStarts(-365, -1, index = \"startDate\")\n          )\n        )\n      )\n    ),\n    # entry path (b): a single inpatient COPD dx (\"1 inpatient\")\n    conditionOccurrence(\n      cs_COPD,\n      visitType(9201L), # standard concept for IP visit\n      conditionStatus(c(32901L, 32902L)) # primary diagnosis / primary admission diagnosis\n    ),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** multiple entry Queries OR'd as alternative qualifying paths; nested criteria\ninside an entry Query; `visitType()` / `conditionStatus()` to restrict a *condition* query to a\ncare setting — this works only on non-visit domains, where `visitType()` filters the linked\nvisit's `visit_concept_id`; on a `visit()` query the care setting goes in the ConceptSet instead\n(see \"Query Attributes — Type / Status\" above).\nNo database connection is needed — pass `connection`/`vocabularyDatabaseSchema` only if the user\nwants concept names displayed in Atlas (see \"Query Attributes — Type / Status\" above).\n\n"
+        },
+        {
+          "id": "reference.10-fixed-date-yearly-denominator-cohort",
+          "heading": "10. Fixed-date yearly denominator cohort",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 10. Fixed-date yearly denominator cohort\n\n**Intent:** A denominator cohort where every person enters on January 1st of each calendar year\n(2017–2019) in which they have ≥365 days of prior continuous observation, and stays in the cohort\nfor exactly one year — a person present across all three years gets three separate yearly\nepisodes. (Translated from a real Atlas-exported rate-denominator definition.)\n\n```r\ncd <- cohort(\n  entry = entry(\n    observationPeriod(startDate(eq(as.Date(\"2017-01-01\")))),\n    observationPeriod(startDate(eq(as.Date(\"2018-01-01\")))),\n    observationPeriod(startDate(eq(as.Date(\"2019-01-01\")))),\n    observationWindow = continuousObservation(365L, 0L),\n    primaryCriteriaLimit = \"All\"\n  ),\n  attrition = attrition(\n    expressionLimit = \"All\"\n  ),\n  exit = exit(\n    endStrategy = fixedExit(index = \"startDate\", offsetDays = 364L)\n  ),\n  era = era(eraDays = 0L)\n)\n```\n\n**Demonstrates:** `observationPeriod()` + `startDate(eq(...))` to anchor entry to fixed calendar\ndates rather than a clinical event; one entry Query per year; `primaryCriteriaLimit = \"All\"` +\n`expressionLimit = \"All\"` to keep every qualifying year per person; `era(eraDays = 0L)` so\nback-to-back yearly episodes stay separate rather than merging.\n\n"
+        },
+        {
+          "id": "reference.11-multi-domain-2-qualifying-diagnoses-cohort-condition-and-or-observati",
+          "heading": "11. Multi-domain \"2 qualifying diagnoses\" cohort (condition and/or observation)",
+          "kind": "worked_example",
+          "scope_fields": [],
+          "content": "### 11. Multi-domain \"2 qualifying diagnoses\" cohort (condition and/or observation)\n\n**Intent:** Persons with two qualifying dysphagia diagnoses within 365 days of each other,\nentering at the first qualifying (second) diagnosis and exiting at end of continuous observation.\nThe diagnosis may be recorded as either a `conditionOccurrence` or an `observation` record\ndepending on the data source, and this applies independently to *both* the index diagnosis and the\nqualifying prior diagnosis — so all four domain pairings (condition-then-condition,\ncondition-then-observation, observation-then-condition, observation-then-observation) must count.\nThis is a common annoyance in phenotype algorithms: the same clinical concept isn't always\nrecorded in one consistent domain, so \"look for X, then look for X again\" silently undercounts the\ncohort unless every domain combination for *both* occurrences is covered.\n\n```r\ncd <- cohort(\n  entry = entry(\n    # entry path (a): a condition-domain dx, with a *prior* qualifying dx in\n    # EITHER domain in the preceding 365 days\n    conditionOccurrence(\n      cs_dysphagia,\n      nestedWithAny(\n        atLeast(1, conditionOccurrence(cs_dysphagia),\n                aperture = duringInterval(startWindow = eventStarts(-365, -1, index = \"startDate\"))),\n        atLeast(1, observation(cs_dysphagia),\n                aperture = duringInterval(startWindow = eventStarts(-365, -1, index = \"startDate\")))\n      )\n    ),\n    # entry path (b): an observation-domain dx, with a *prior* qualifying dx in\n    # EITHER domain in the preceding 365 days\n    observation(\n      cs_dysphagia,\n      nestedWithAny(\n        atLeast(1, conditionOccurrence(cs_dysphagia),\n                aperture = duringInterval(startWindow = eventStarts(-365, -1, index = \"startDate\"))),\n        atLeast(1, observation(cs_dysphagia),\n                aperture = duringInterval(startWindow = eventStarts(-365, -1, index = \"startDate\")))\n      )\n    ),\n    primaryCriteriaLimit = \"First\"\n  ),\n  attrition = attrition(\n    expressionLimit = \"First\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n  )\n)\n```\n\n**Demonstrates:** the general pattern for \"event of interest spans multiple domains\" — one entry\nQuery per domain (here `conditionOccurrence()` and `observation()`), each carrying its own\n`nestedWithAny(...)` with one alternative per domain the *prior* qualifying event might appear in.\nN domains for both the index and prior event means N top-level entry Queries × N nested\nalternatives each = N² combinations to cover, not N. Ask the user which domains the event of\ninterest can appear in before generating code like this — don't assume a single domain just\nbecause one was mentioned first.\n\n"
+        },
+        {
+          "id": "reference.anti-patterns-common-mistakes",
+          "heading": "Anti-Patterns & Common Mistakes",
+          "kind": "safety_guidance",
+          "scope_fields": [],
+          "content": "## Anti-Patterns & Common Mistakes\n\nMost hallucinated function names or wrong argument types throw an immediate R error and are\ncaught by executing the code. The items below are different: **`compile()` accepts them without\nerror**, but the result is silently wrong or silently redundant.\n\n"
+        },
+        {
+          "id": "reference.1-passing-a-bare-criteria-as-a-named-attrition-rule",
+          "heading": "1. Passing a bare `Criteria` as a named `attrition()` rule",
+          "kind": "safety_guidance",
+          "scope_fields": [],
+          "content": "### 1. Passing a bare `Criteria` as a named `attrition()` rule\n\n```r\n# DO NOT\nattrition(\n  'abnormal hba1c' = atLeast(1, measurement(cs_hba1c, valueAsNumber(lt(13))))\n)\n\n# DO\nattrition(\n  'abnormal hba1c' = withAll(\n    atLeast(1, measurement(cs_hba1c, valueAsNumber(lt(13))))\n  )\n)\n```\n\nEvery named attrition rule must be a `Group` (`withAll()` / `withAny()` / `withAtLeast()` /\n`withAtMost()`), even for a single criterion. A bare `Criteria` serializes as the wrong JSON\nshape for an inclusion rule — `compile()` will not error, the JSON is well-formed, but Atlas\ncannot render the rule (it silently disappears in the UI).\n\n"
+        },
+        {
+          "id": "reference.2-qualifying-the-index-event-outside-the-entry-query",
+          "heading": "2. Qualifying the index event outside the entry Query",
+          "kind": "safety_guidance",
+          "scope_fields": [],
+          "content": "### 2. Qualifying the index event outside the entry Query\n\n```r\n# DO NOT — index-event restriction as an attrition rule: with primaryCriteriaLimit = \"First\",\n# the person's first raw dx is chosen BEFORE the rule runs; persons whose first dx fails it\n# are dropped entirely instead of entering at their first qualifying event\nentry(conditionOccurrence(cs_stroke), primaryCriteriaLimit = \"First\")\n# ... plus an \"inpatient at index\" rule in attrition()\n\n# DO — make the restriction part of the index event definition (attributes / nested criteria)\nentry(\n  conditionOccurrence(\n    cs_stroke,\n    nestedWithAll(\n      atLeast(1, visit(cs_ipVisit),\n              duringInterval(eventStarts(-Inf, 0), endWindow = eventEnds(0, Inf)))\n    )\n  ),\n  primaryCriteriaLimit = \"First\"\n)\n```\n\nBoth versions compile and run; they define **different cohorts** (see \"Fully define the index\nevent in entry()\" in the Agent Workflow section for the order-of-operations explanation). The\nforms only coincide when the limits are matched to the same semantics (e.g.\n`primaryCriteriaLimit = \"All\"` with `expressionLimit` doing the selection — see Worked\nExample 7); do not rely on that. The same goes for `entry()`'s\n`additionalCriteria`/`qualifiedLimit`: it can express event-level filtering, but nested criteria\non the entry Query cover the same logic with clearer semantics — avoid it.\n\n"
+        },
+        {
+          "id": "reference.3-expecting-qualifiedlimit-to-do-something-on-its-own",
+          "heading": "3. Expecting `qualifiedLimit` to do something on its own",
+          "kind": "safety_guidance",
+          "scope_fields": [],
+          "content": "### 3. Expecting `qualifiedLimit` to do something on its own\n\n`qualifiedLimit` only affects the generated SQL when `additionalCriteria` is also set. Without\n`additionalCriteria`, setting `qualifiedLimit` is a no-op — leave it unset.\n\n"
+        },
+        {
+          "id": "reference.output",
+          "heading": "Output",
+          "kind": "safety_guidance",
+          "scope_fields": [],
+          "content": "## Output\n\nOnce the `Cohort` object is built with `cohort()`, finish with one of:\n\n```r\njson <- compile(cohortObject)          # returns the OHDSI cohort definition as a JSON string\nwriteCohort(cohortObject, \"cohort.json\")  # writes the JSON to a file (path must end in .json)\n```\n\n"
+        },
+        {
+          "id": "reference.quick-reference-card",
+          "heading": "Quick Reference Card",
+          "kind": "safety_guidance",
+          "scope_fields": [],
+          "content": "## Quick Reference Card\n\n```r\nlibrary(Capr)\n\ncohort(\n  entry = entry(\n    <Query>, [<Query>, ...],                    # multiple Queries are OR'd entry paths\n    observationWindow = continuousObservation(priorDays, postDays),\n    primaryCriteriaLimit = \"First\" | \"All\" | \"Last\"\n  ),\n  attrition = attrition(\n    \"<rule label>\" = withAll(<Criteria/Group/demographic>, ...),   # or withAny / withAtLeast(x,) / withAtMost(x,)\n    ...,\n    expressionLimit = \"First\" | \"All\" | \"Last\"\n  ),\n  exit = exit(\n    endStrategy = observationExit()\n                | fixedExit(index = \"startDate\" | \"endDate\", offsetDays = <int>)\n                | drugExit(<ConceptSet>, persistenceWindow, surveillanceWindow),\n    censor = censoringEvents(<Query>, ...)      # optional\n  ),\n  era = era(eraDays = <int>, studyStartDate = <Date>, studyEndDate = <Date>)   # optional\n)\n\n# Queries (first arg = ConceptSet; attributes via ...):\nconditionOccurrence(cs, ...)  drugExposure(cs, ...)  measurement(cs, ...)  observation(cs, ...)\nprocedure(cs, ...)  visit(cs, ...)  deviceExposure(cs, ...)  death(cs = NULL, ...)\nobservationPeriod(...)  conditionEra(cs, ...)  drugEra(cs, ...)  doseEra(cs, ...)  specimen(cs, ...)\n\n# Criteria (counting logic around a Query):\nexactly(x, query, aperture)   atLeast(x, query, aperture)   atMost(x, query, aperture)\n# absence:  exactly(0, query, aperture)\n\n# Assessment window:\nduringInterval(eventStarts(a, b, index = \"startDate\" | \"endDate\"),\n               endWindow = eventEnds(a, b, ...),          # optional\n               restrictVisit = FALSE, ignoreObservationPeriod = FALSE)\n# days relative to index: negative = before, 0 = index date, positive = after; -Inf/Inf = unbounded\n# e.g. all time before index: eventStarts(-Inf, -1); prior 365d incl. index: eventStarts(-365, 0)\n\n# Comparison ops (integer 18L / numeric 18 / date as.Date(\"...\")):\nlt(x) lte(x) gt(x) gte(x) eq(x) bt(x, y) nbt(x, y)\n\n# Common attributes (pass via ... in a Query):\nage(op)  valueAsNumber(op)  measurementUnit(ids)  valueAsConceptSet(cs)  startDate(op)  endDate(op)\nfirstOccurrence()  conditionSourceConcept(cs)  drugSourceConcept(cs)  nestedWithAll(<Criteria>, ...)\nvisitType(ids)  conditionType(ids)  conditionStatus(ids)   # provenance/type filters, ids = integer concept ids\n\n# Demographics (inside a Group, typically in attrition):\nmale()  female()  genderConcepts(<ids>)  age(op)\n\n# Serialize:\ncompile(cd)                 # -> JSON string\nwriteCohort(cd, \"cd.json\")  # -> file\n```\n"
+        }
+      ]
+    },
+    {
+      "id": "skill",
+      "version": "1",
+      "sections": [
+        {
+          "id": "skill.introduction",
+          "heading": "",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "---\nname: capr-cohort-generation\ndescription: >\n  Generate OHDSI cohort definitions as Capr R code from natural-language descriptions.\n  Use when the user asks to build, translate, or modify a cohort definition, phenotype,\n  or study population using Capr, R, or OHDSI/Atlas cohort JSON.\n---\n\n"
+        },
+        {
+          "id": "skill.capr-cohort-generation",
+          "heading": "Capr Cohort Generation",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "# Capr Cohort Generation\n\nTranslate a natural-language cohort description into a validated Capr R script that compiles to\nOHDSI (Circe/Atlas-compatible) cohort JSON.\n\n"
+        },
+        {
+          "id": "skill.requirements",
+          "heading": "Requirements",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "## Requirements\n\n- R with the **Capr** package installed (CirceR comes with it). No database connection is needed\n  at any point — Capr builds and serializes cohort definitions entirely in memory.\n- **The Capr reference** (`uv run doit run --reporter=error-only render_capr_reference`). Read it before writing any code; it is\n  the only source of truth for the Capr API.\n\n"
+        },
+        {
+          "id": "skill.non-negotiable-rules",
+          "heading": "Non-Negotiable Rules",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "## Non-Negotiable Rules\n\n1. **Every request starts with the Step 1 clarification message — even when the request looks\n   fully specified.** Send the questions, wait for the user's reply, and only then write code.\n   Never mix the questions and generated code in one response.\n2. **Every generated file opens with a `Scope check` comment block** (template in Step 2)\n   recording every design decision from the Step 1 checklist: the index event, the OMOP domain\n   of every criterion, and one line per applicable design choice (entry limit, washout,\n   index-day boundary, windows, sequencing, exit strategy). A line is tagged\n   `(confirmed by user -- \"<their answer>\")` only when the user answered it in reply to *this*\n   request's Step 1 message; everything else is `(ASSUMED -- <why>)`. A script missing this\n   block is an incomplete deliverable, exactly like one missing `cohort()`.\n3. **Use only functions and arguments documented in the rendered Capr reference.** If something seems\n   missing, say so — do not improvise API.\n4. **Never write a concept ID from memory.** This includes clinical concepts and type / unit /\n   status / provider-specialty IDs. Concept IDs come from the user or are placeholders. If you\n   know a likely candidate ID, put it in a comment marked `verify in ATHENA` — never in the code.\n   **Every placeholder concept set needs its own distinct placeholder ID** — see the placeholder\n   pattern in Step 2. Reusing one id across concept sets makes Capr silently merge them.\n5. **Always produce the function-form output** described below, even for a one-off cohort.\n6. **Always execute the generated code before delivering it.** Code that has not run is not done.\n7. **Say so when the cohort is not expressible in Capr/Circe.** Check every request against the\n   wrong-tool signals in the rendered Capr reference before writing code. A definition that compiles but\n   means something different from what the user asked for is worse than no code — never deliver\n   a silent approximation; state the mismatch and propose the decomposition pattern instead.\n\n"
+        },
+        {
+          "id": "skill.delivery-integration-host-frameworks",
+          "heading": "Delivery Integration (host frameworks)",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "## Delivery Integration (host frameworks)\n\nThe generation contract is invariant: the Step 1 clarification message, the function-form\noutput with its `Scope check` block, validation by execution, and every Non-Negotiable Rule\nabove apply in every context. Where the deliverable *lives* and how it is *serialized* are\nnot: when the project you are working in supplies its own instructions for integrating Capr\ndefinitions — another skill, an `AGENTS.md`/`CLAUDE.md`, or framework documentation (e.g. a\nPicard/Ulysses study repository) — follow those instructions for the delivery step instead of\nthe default one-file-per-cohort with a `writeCohort()` example block. Typical overrides:\n\n- **Target**: appending the cohort function and its invocation to an existing project script\n  rather than creating a standalone file.\n- **Serialization**: replacing the `writeCohort()` call with a framework registration call\n  that serializes the JSON internally.\n\nIf the host instructions prevent executing the deliverable in place (e.g. the target script\nhas side effects the user must control), still perform Step 3 by executing a scratch copy —\nthe cohort function plus a placeholder example block with a temporary `writeCohort()` —\noutside the project, and say in the Step 4 report that validation ran on a scratch copy.\n\n"
+        },
+        {
+          "id": "skill.workflow",
+          "heading": "Workflow",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "## Workflow\n\n"
+        },
+        {
+          "id": "skill.step-1-ask-the-scope-questions-every-request",
+          "heading": "Step 1 — Ask the scope questions (every request)",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "### Step 1 — Ask the scope questions (every request)\n\nRead the request and identify the entry event, inclusion/exclusion criteria, exit strategy, era\nlogic, and the clinical concepts involved (each becomes a concept-set parameter). Then send the\nuser **one message** covering every applicable item on the checklist below — every request, every\ntime, even when the request seems to answer everything. This is a confirmation step, not just a\ndisambiguation step: the answers become the `confirmed by user` lines in the `Scope check` block\n(Step 2), and the costliest mistakes (wrong domain, wrong index event) produce a silently wrong\nor empty cohort rather than an error.\n\nFormat of the message:\n\n- One numbered item per applicable checklist question.\n- Each item states your **proposed answer** — quoted from the user's wording when it settles the\n  question, or a conventional default when it doesn't — so the user can approve the whole list\n  with one word or correct individual items.\n- No code in this message. Wait for the reply before generating anything.\n\n**The checklist:**\n\n1. **Which event is the index** — the anchor event for the observation window, exit strategy, and \n   cohort start date. Always name your proposed index. When the description names two or\n   more clinical events (\"diagnosis confirmed by a lab result\", \"X and then Y\"), phrasing order\n   is not a reliable signal — this needs explicit confirmation.\n2. **OMOP domain of each criterion** — never inferred from clinical phrasing alone. \"Diagnosis\"\n   usually suggests `conditionOccurrence()`, but after OMOP standard mapping many concepts land\n   elsewhere: lab results → Measurement; history-of / family-history / status concepts →\n   Observation; some findings → Procedure or Device. A domain mismatch returns zero rows, not an\n   error.\n3. **Entry event limit** — enter the cohort at the *first* qualifying event only\n   (`primaryCriteriaLimit = \"First\"`) or at *every* qualifying event (`\"All\"`)? \"Patients with X\"\n   alone does not answer this. A **first-ever** cohort may require `firstOccurrence()` on the entry Query. A bounded new-user lookback is a different rule and must not be replaced by `firstOccurrence()` without user confirmation. When the entry event carries qualifying restrictions,\n   confirm what \"first\" means: first event satisfying the full definition, or first raw event\n   which must itself qualify (see the reference's \"Fully define the index event in entry()\").\n   If the answer is `\"All\"`, set `expressionLimit = \"All\"` in `attrition()` too — leaving it\n   `\"First\"` silently collapses back to one event per person (see the reference's\n   code-generation conventions).\n4. **Prior observation and drug-free lookback** — these are distinct decisions. Continuous observation alone does not exclude a recorded prior drug exposure. Confirm any required exclusion window, its event-start or overlap interpretation, and its boundaries separately.\n5. **Index-day boundary** — do \"prior to index\" windows include the index day\n   (`eventStarts(..., 0)`) or exclude it (`eventStarts(..., -1)`)? Matters most for exclusions,\n   where a same-day record may or may not disqualify.\n6. **Inclusion / exclusion windows** (when a criterion is anchored to another event) — any time\n   in history, or a specific window before index? And does the related event merely need to\n   *start* within the window, or must it genuinely **overlap** the index event's start/end dates\n   (e.g. \"during an inpatient stay\")? Overlap needs `startWindow` + `endWindow` together — see\n   the reference's \"Occurrence in a window vs. actual overlap\".\n7. **Sequenced events** (when the definition orders events) — may both occur on the same day?\n   Minimum and maximum days between them? Window anchored to the first event's start or end date\n   (`eventStarts(a, b, index = ...)`)?\n8. **Exit strategy** — end of continuous observation, fixed days after entry, or end of drug\n   exposure? If drug exposure: what persistence gap still counts as continuous?\n\nAlso check the request against the wrong-tool signals in the rendered Capr reference § *Flag when\nCapr/Circe is the wrong tool* (cohort set operations, cross-event arithmetic, value aggregation,\nordinal logic beyond first occurrence). If one matches, raise it in the same message and propose\nthe decomposition pattern instead of a proposed answer.\n\nIf the user declines to answer or says \"use defaults\", proceed with the proposed answers and tag\nthe corresponding `Scope check` lines `ASSUMED`. Micro-decisions below the question threshold\n(e.g. exact window endpoints implied by convention) stay out of the message: decide\nconventionally and record each one as an `# ASSUMPTION:` comment on the relevant line.\n\n"
+        },
+        {
+          "id": "skill.step-2-generate-the-cohort-function",
+          "heading": "Step 2 — Generate the cohort function",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "### Step 2 — Generate the cohort function\n\nEvery deliverable is one R file with this structure:\n\n```r\nlibrary(Capr)\n\n# ---- Scope check ------------------------------------------------------------\n# Index event: T2DM diagnosis\n#   (confirmed by user -- \"index on the diabetes diagnosis, not the insulin fill\")\n# Criteria -> OMOP domain:\n#   T2DM diagnosis    -> conditionOccurrence\n#     (confirmed by user -- \"diagnosis\" recorded as a condition, not a lab/finding)\n#   insulin exposure  -> drugExposure\n#     (ASSUMED -- user accepted default; \"exposure\" conventionally maps here, verify)\n# Design choices:\n#   Entry event limit -> first qualifying diagnosis (primaryCriteriaLimit = \"First\")\n#     (confirmed by user -- \"one episode per person, first diagnosis\")\n#   Prior observation -> 365 days continuous observation before index\n#     (ASSUMED -- user accepted default convention)\n#   Exclusion window  -> no insulin any time before index, index day excluded\n#     (ASSUMED -- \"no prior insulin\" read as all history; eventStarts(-Inf, -1))\n#   Exit strategy     -> end of continuous observation\n#     (confirmed by user -- \"follow until they leave the database\")\n# ------------------------------------------------------------------------------\n\n# Build the <phenotype> cohort definition\n#\n# <one-paragraph restatement of the cohort logic in plain English>\n#\n# Params:\n#   t2dmCs    - ConceptSet for type 2 diabetes (entry event)\n#   insulinCs - ConceptSet for insulin exposures (exclusion)\n# Returns:\n#   A Capr Cohort object; serialize with writeCohort() or compile()\ncreateT2dmCohort <- function(t2dmCs, insulinCs) {\n  cohort(\n    entry = entry(\n      conditionOccurrence(t2dmCs),\n      observationWindow = continuousObservation(priorDays = 365L),\n      primaryCriteriaLimit = \"First\"\n    ),\n    attrition = attrition(\n      \"no prior insulin\" = withAll(\n        exactly(0, drugExposure(insulinCs),\n                duringInterval(eventStarts(-Inf, -1)))\n      ),\n      expressionLimit = \"First\"\n    ),\n    exit = exit(endStrategy = observationExit()),\n    era = era(eraDays = 0L)\n  )\n}\n\n# ---- Example usage ----------------------------------------------------------\n# Replace the placeholder concept sets with real ones before generating the\n# cohort: build with cs(<concept ids>, name = ...), import an Atlas export with\n# readConceptSet(<path>), or use ConceptSet objects already in your session.\n# Placeholder ids count up (0L, 1L, 2L, ...) and must be distinct across every concept set in\n# the file -- cs() derives its internal id from the concept expression alone, ignoring `name`,\n# so reusing an id for every placeholder makes Capr treat the concept sets as identical and\n# collapse them to one name in the compiled JSON.\nt2dmCs    <- cs(0L, name = \"Type 2 diabetes mellitus [PLACEHOLDER]\")  # TODO: real concept set\ninsulinCs <- cs(1L, name = \"Insulin [PLACEHOLDER]\")                   # TODO: real concept set\n\ncohortDef <- createT2dmCohort(t2dmCs, insulinCs)\nwriteCohort(cohortDef, \"t2dm_cohort.json\")\n```\n\nContract:\n\n- **The `Scope check` block is mandatory and always first**, before the header comment, in every\n  delivered file — including one-criterion cohorts. Fill in one index-event line, one domain\n  line per criterion (the entry event and every attrition criterion), and one `Design choices`\n  line per applicable Step 1 checklist item (entry limit, washout, index-day boundary, windows,\n  sequencing, exit strategy). Tag each line\n  `(confirmed by user -- \"<short quote of their Step 1 answer>\")` when the reply to this\n  request's clarification message settled it, or `(ASSUMED -- <one clause on what and why>)`\n  when it didn't. Never omit a line. Decisions recorded here are not repeated as inline\n  comments — inline `# ASSUMPTION:` comments are only for micro-decisions below the question\n  threshold (Step 1).\n- **One parameter per concept set**, typed `ConceptSet`, named `<concept>Cs`, documented with its\n  role in the cohort. Type / unit / status filters take integer id vectors — pass those as\n  parameters too when the user hasn't supplied the ids.\n- **Fully define the index event inside `entry()`.** Every restriction that determines which\n  event can index goes on the entry Query itself — attributes and `nestedWithAll()`/\n  `nestedWithAny()` correlated criteria; never `additionalCriteria`. `attrition()` rules run\n  against the candidate events that survive `primaryCriteriaLimit` — use them to screen those\n  candidates (demographics, prior history, washout), not to define which event can index.\n  Putting index qualifiers in `attrition()` with `primaryCriteriaLimit = \"First\"` silently drops\n  people whose first raw event fails the qualifier (see the reference's \"Fully define the index\n  event in entry()\").\n- **Parameterize concept sets always; everything else only on request.** Washout days, windows,\n  persistence gaps etc. are hardcoded in the body, with the chosen values recorded in the\n  `Scope check` block — do not add knob parameters unless the user asks for variants over\n  that knob.\n- **Return the `Cohort` object.** Serialization happens in the example block, not in the function.\n- **Placeholders are `cs(<n>L, name = \"<name> [PLACEHOLDER]\")`**, where `<n>` counts up (`0L`,\n  `1L`, `2L`, ...) and is unique for every placeholder concept set in the file — executable (so\n  validation works), and the `[PLACEHOLDER]` name suffix plus the `# TODO` comment make it\n  impossible to mistake for a real definition despite the small id. Never reuse a placeholder id\n  across concept sets: `cs()` derives its internal id from the concept expression alone, ignoring\n  `name`, so two placeholders sharing an id are treated as one concept set and silently collapse\n  to a single name in the compiled JSON. Skip placeholders only when the user has told you the\n  real variable names, file paths, or concept ids to use.\n- If the user wants **many structurally identical cohorts**, show the batch pattern after the\n  single example:\n\n  ```r\n  conceptSetList <- list(t2dm = t2dmCs, t1dm = t1dmCs)\n  cohorts <- lapply(conceptSetList, createT2dmCohort, insulinCs = insulinCs)\n  for (nm in names(cohorts)) writeCohort(cohorts[[nm]], paste0(nm, \"_cohort.json\"))\n  ```\n\n"
+        },
+        {
+          "id": "skill.step-3-validate-by-executing",
+          "heading": "Step 3 — Validate by executing",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "### Step 3 — Validate by executing\n\n1. Run the file: `Rscript <file>.R`. It must run end-to-end — including the placeholder example\n   block — and write the JSON file. No database is required.\n2. If it errors: fix the code using the rendered Capr reference (the error usually means an argument or\n   function outside the documented API) and re-run. If the same error survives three fix\n   attempts, stop and show the user the error instead of thrashing.\n3. Confirm Circe accepts the output — this catches structural problems R execution cannot:\n\n   ```r\n   Rscript -e 'json <- paste(readLines(\"t2dm_cohort.json\"), collapse = \"\\n\");\n     invisible(CirceR::buildCohortQuery(CirceR::cohortExpressionFromJson(json),\n       CirceR::createGenerateOptions(generateStats = FALSE)))'\n   ```\n\n   Success = SQL generates without error. Do not deliver a cohort that fails this check.\n\n"
+        },
+        {
+          "id": "skill.step-4-deliver",
+          "heading": "Step 4 — Deliver",
+          "kind": "workflow_instruction",
+          "scope_fields": [],
+          "content": "### Step 4 — Deliver\n\nReport to the user, in this order:\n\n1. **What was built** — one-sentence restatement of the cohort logic.\n2. **Assumptions** — every `# ASSUMPTION:` from the code and every `ASSUMED` line from the\n   `Scope check` block, as a single list they can veto.\n3. **Placeholders** — which concept sets are placeholders and how to swap in real ones\n   (`cs()`, `readConceptSet()`, or existing objects).\n4. **Optional hydration** — if they have an OMOP CDM connection, `getConceptSetDetails()` fills\n   in concept names so Atlas displays them; purely cosmetic, never required. If the cohort uses\n   ids-based attributes (`visitType()`, `measurementUnit()`, `conditionStatus()`, ...), also\n   offer to add optional `connection = NULL, vocabularyDatabaseSchema = NULL` parameters to the\n   cohort function, passed through to those attribute calls — and update the code if they\n   accept. Concept-set parameters need no code change (hydrate at the call site).\n5. The JSON file can be imported directly into Atlas.\n"
+        }
+      ]
+    }
+  ]
+}

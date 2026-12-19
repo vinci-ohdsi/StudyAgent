@@ -58,6 +58,46 @@ def _fetch_knowledge(topic_ids: list[str]) -> Dict[str, Any]:
     return {"catalog_version": data["version"], "topics": [{"id": x, "version": by_id[x]["version"], "text": by_id[x]["detail"], "sources": by_id[x].get("sources", [])} for x in topic_ids]}
 
 
+def _load_capr_knowledge() -> Dict[str, Any]:
+    data = _load_json(os.path.join(_prompt_dir(), "capr_knowledge.json"))
+    docs = data.get("documents")
+    if not isinstance(data.get("version"), str) or not data["version"] or not isinstance(docs, list):
+        raise ValueError("invalid_capr_knowledge")
+    if {d.get("id") for d in docs if isinstance(d, dict)} != {"reference", "skill"} or len(docs) != 2:
+        raise ValueError("invalid_capr_knowledge_documents")
+    seen = set()
+    for doc in docs:
+        if not isinstance(doc.get("version"), str) or not doc["version"] or not isinstance(doc.get("sections"), list) or not doc["sections"]:
+            raise ValueError("invalid_capr_knowledge_document")
+        for section in doc["sections"]:
+            if not isinstance(section, dict) or not isinstance(section.get("id"), str) or not section["id"] or section["id"] in seen:
+                raise ValueError("invalid_capr_knowledge_section")
+            if not isinstance(section.get("content"), str) or not section["content"] or not isinstance(section.get("scope_fields"), list) or any(not isinstance(x, str) for x in section["scope_fields"]):
+                raise ValueError("invalid_capr_knowledge_content")
+            if section.get("kind") not in {"api_reference", "workflow_instruction", "worked_example", "safety_guidance"}:
+                raise ValueError("invalid_capr_knowledge_kind")
+            if not isinstance(section.get("heading"), str):
+                raise ValueError("invalid_capr_knowledge_heading")
+            seen.add(section["id"])
+    return data
+
+
+def _capr_knowledge_catalog() -> Dict[str, Any]:
+    data = _load_capr_knowledge()
+    return {"version": data["version"], "documents": [{"id": d["id"], "version": d["version"], "sections": [{k: s[k] for k in ("id", "heading", "kind", "scope_fields")} for s in d["sections"]]} for d in data["documents"]]}
+
+
+def _fetch_capr_knowledge(section_ids: list[str]) -> Dict[str, Any]:
+    data = _load_capr_knowledge()
+    by_id = {s["id"]: s for d in data["documents"] for s in d["sections"]}
+    if not isinstance(section_ids, list) or not 1 <= len(section_ids) <= 2 or any(not isinstance(x, str) for x in section_ids) or len(set(section_ids)) != len(section_ids) or any(x not in by_id for x in section_ids):
+        return {"error": "invalid_capr_knowledge_request"}
+    selected = [by_id[x] for x in section_ids]
+    if sum(len(x["content"].encode("utf-8")) for x in selected) > 12000:
+        return {"error": "capr_knowledge_request_too_large"}
+    return {"version": data["version"], "sections": selected}
+
+
 def _load_bundle() -> Dict[str, Any]:
     cached = _CACHE.get("bundle")
     if cached is not None:
@@ -76,7 +116,6 @@ def _load_bundle() -> Dict[str, Any]:
         "concept_terms_overview": _load_text(os.path.join(base, "overview_concept_terms.md")),
         "concept_terms_spec": _load_text(os.path.join(base, "spec_concept_terms.md")),
         "concept_terms_schema": _load_json(os.path.join(base, "output_schema_concept_terms.json")),
-        "capr_reference": _load_text(os.path.join(base, "CAPR_REFERENCE.md")),
         "offline_knowledge": _knowledge_catalog(),
     }
     constraint_properties = payload["scope_draft_schema"]["properties"]["proposed_constraints"]["items"]["properties"]
@@ -90,6 +129,14 @@ def register(mcp: object) -> None:
     @mcp.tool(name="phenotype_make_computable_prompt_bundle")
     def phenotype_make_computable_prompt_bundle_tool() -> Dict[str, Any]:
         return with_meta(_load_bundle(), "phenotype_make_computable_prompt_bundle")
+
+    @mcp.tool(name="capr_knowledge_catalog")
+    def capr_knowledge_catalog_tool() -> Dict[str, Any]:
+        return with_meta(_capr_knowledge_catalog(), "capr_knowledge_catalog")
+
+    @mcp.tool(name="capr_knowledge_fetch")
+    def capr_knowledge_fetch_tool(section_ids: list[str]) -> Dict[str, Any]:
+        return with_meta(_fetch_capr_knowledge(section_ids), "capr_knowledge_fetch")
 
     @mcp.tool(name="phenotype_knowledge_fetch")
     def phenotype_knowledge_fetch_tool(topic_ids: list[str]) -> Dict[str, Any]:

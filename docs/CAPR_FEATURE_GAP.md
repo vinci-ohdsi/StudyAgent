@@ -1,6 +1,6 @@
 # Capr Capability Gap for Phenotype Make Computable
 
-This document tracks the difference between the Capr surface documented in the repository-owned [Capr reference](../mcp_server/prompts/phenotype_make_computable/CAPR_REFERENCE.md) and the deterministic `phenotype_make_computable` emitter. It is a planning and implementation inventory, not a promise that every Capr feature is available through the ACP flow.
+This document tracks the difference between the Capr surface documented in the repository-owned [Capr knowledge catalog](../mcp_server/prompts/phenotype_make_computable/capr_knowledge.json) and the deterministic `phenotype_make_computable` emitter. It is a planning and implementation inventory, not a promise that every Capr feature is available through the ACP flow.
 
 ## Implemented and regression-tested in the ACP emitter
 
@@ -38,3 +38,5 @@ Add a Capr capability only when all of the following are delivered together:
 6. documentation of any ambiguity or clinical-review decision required from callers.
 
 Until then, the flow must return an explicit unsupported or clarification response rather than approximate the requested logic.
+
+Render the complete reference from its canonical JSON with `uv run doit run --reporter=error-only render_capr_reference`; use `render_capr_skill_reference` for the workflow guidance. Both commands write Markdown to stdout and can be redirected to a pager or file.

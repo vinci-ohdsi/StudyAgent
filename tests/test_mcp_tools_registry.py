@@ -66,6 +66,8 @@ def test_register_all_tools() -> None:
         "workflow_context_dialogue",
         "phenotype_make_computable_prompt_bundle",
         "phenotype_knowledge_fetch",
+        "capr_knowledge_catalog",
+        "capr_knowledge_fetch",
         "phenotype_make_computable_emit",
         "phenotype_make_computable_validate",
         "concept_set_expression_validate",

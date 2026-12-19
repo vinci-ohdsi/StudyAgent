@@ -221,6 +221,16 @@ def _wait_for_acp(url: str, timeout_s: int = 30, require_mcp: bool = False) -> N
     raise RuntimeError(f"ACP did not become ready at {url}")
 
 
+def task_render_capr_reference():
+    """Render the canonical Capr reference as Markdown on stdout."""
+    return {"actions": [[sys.executable, "scripts/render_capr_knowledge.py", "reference"]], "verbosity": 2, "uptodate": [False]}
+
+
+def task_render_capr_skill_reference():
+    """Render the canonical Capr workflow guidance as Markdown on stdout."""
+    return {"actions": [[sys.executable, "scripts/render_capr_knowledge.py", "skill"]], "verbosity": 2, "uptodate": [False]}
+
+
 def task_install():
     return {
         "actions": ["pip install -e ."],
