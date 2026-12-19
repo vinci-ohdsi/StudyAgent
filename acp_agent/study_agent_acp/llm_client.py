@@ -45,6 +45,20 @@ class LLMCallResult:
         return payload
 
 
+def _duration_telemetry(data: Any) -> str:
+    """Format only numeric provider duration counters in seconds for safe diagnostics."""
+    if not isinstance(data, dict) or not isinstance(data.get("usage"), dict):
+        return ""
+    usage = data["usage"]
+    parts = []
+    for key in ("total_duration", "eval_duration", "prompt_eval_duration", "load_duration"):
+        value = usage.get(key)
+        # Ollama reports nanoseconds. Reject strings, booleans, negatives, and implausible values.
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 604800 * 10**9:
+            parts.append(f"{key}_seconds={value / 10**9:.3f}")
+    return " ".join(parts)
+
+
 def build_prompt(
     overview: str,
     spec: str,
@@ -744,6 +758,10 @@ def call_llm(prompt: str, required_keys: Optional[Sequence[str]] = None) -> LLMC
         data = None
     if log_json and data is not None:
         _log_llm(f"JSON > {json.dumps(data, ensure_ascii=True, indent=2, sort_keys=True)}")
+    if log_enabled:
+        telemetry = _duration_telemetry(data)
+        if telemetry:
+            _log_llm(f"USAGE > {telemetry}")
 
     content_text: Optional[str] = None
     parse_stage = "envelope"

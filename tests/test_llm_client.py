@@ -377,3 +377,31 @@ def test_call_llm_does_not_recover_plain_schema_echo(monkeypatch):
     )
     assert result.status == "schema_mismatch"
     assert result.schema_valid is False
+
+
+@pytest.mark.acp
+def test_provider_duration_telemetry_survives_phone_redaction_without_allowing_text():
+    from study_agent_core.logging_utils import sanitize_log_value
+
+    usage = {"usage": {"total_duration": 138857004715, "eval_duration": 134469314000,
+                       "load_duration": "12345678901", "prompt_eval_duration": True}}
+    line = sanitize_log_value("USAGE > " + llm_client._duration_telemetry(usage))
+    assert "total_duration_seconds=138.857" in line
+    assert "eval_duration_seconds=134.469" in line
+    assert "load_duration" not in line
+    assert "prompt_eval_duration" not in line
+    assert sanitize_log_value("phone 12345678901") == "phone [REDACTED_PHONE]"
+
+
+@pytest.mark.acp
+def test_call_llm_logs_duration_telemetry_when_diagnostics_enabled(monkeypatch):
+    payload = {"choices": [{"message": {"content": "{\"advice\":\"ok\"}"}}],
+               "usage": {"total_duration": 138857004715, "eval_duration": 134469314000}}
+    messages = []
+    monkeypatch.setenv("LLM_AUTHENTICATION", "none")
+    monkeypatch.setenv("LLM_LOG", "1")
+    monkeypatch.setattr(llm_client, "_log_llm", messages.append)
+    monkeypatch.setattr(llm_client.urllib.request, "urlopen",
+                        lambda request, timeout=0: _FakeResponse(json.dumps(payload)))
+    assert llm_client.call_llm("prompt", required_keys=["advice"]).status == "ok"
+    assert any("eval_duration_seconds=134.469" in m for m in messages)

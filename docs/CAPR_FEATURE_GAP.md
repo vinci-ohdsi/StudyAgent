@@ -4,7 +4,7 @@ This document tracks the difference between the Capr surface documented in the r
 
 ## Implemented and regression-tested in the ACP emitter
 
-- Condition-occurrence entry from reviewed concept sets, including descendant, mapped, and exclusion policy.
+- Direct record-level entry from reviewed concept sets in Condition, Drug, Procedure, Measurement, Observation, Visit, and Device domains, including descendant, mapped, and exclusion policy. A bounded Drug-free lookback is supported for the direct Drug-entry path.
 - First/all entry selection; prior continuous observation for single-condition and visit-overlap paths.
 - Observation-period or fixed exits, with supported start/end anchors.
 - Era collapse settings.
@@ -16,11 +16,11 @@ This document tracks the difference between the Capr surface documented in the r
 
 | Capability | Capr surface | Why it needs an explicit scope variant |
 |---|---|---|
-| Drug exposure entry/criteria | `drugExposure()` | A Drug concept set is not enough: callers must specify event date, exposure versus era semantics, temporal anchors, and any quantity/days-supply logic. |
+| Additional Drug exposure criteria | `drugExposure()` attributes and related event logic | Direct Drug entry and the bounded drug-free lookback are supported; quantity, days-supply, and other exposure-specific semantics need explicit contracts. |
 | Drug, condition, and dose eras | `drugEra()`, `conditionEra()`, `doseEra()` | Eras are derived intervals. The scope must state persistence-gap assumptions and whether start or end defines index/exit. |
-| Observation entry/criteria | `observation()` | Mixed Condition/Observation evidence requires an explicit domain-combination policy; cohort 858 is the development clarification case. |
+| Additional Observation criteria | `observation()` attributes and event logic | Direct Observation entry and the explicit Condition-or-Observation union are supported; additional observation-specific semantics need explicit contracts. |
 | Measurement logic | `measurement()`, numeric/value/unit attributes | Requires value operator, units, source/standard concept policy, timing, and missing-value semantics. |
-| Procedure, device, specimen, death, and observation-period events | domain query constructors | Each requires clear event-domain and date semantics before deterministic emission. |
+| Additional event types and criteria | domain query constructors | Direct Procedure and Device entry are supported; specimen, death, observation-period events, and additional domain-specific criteria require explicit contracts and available Capr constructors. |
 | Nested boolean and count logic | `nestedWithAll()`, `nestedWithAny()`, `atLeast()`, `exactly()`, `atMost()` | Needs a typed representation of event relationships, apertures, distinctness, and index anchors. |
 | Advanced windows and date adjustment | `duringInterval()`, `eventStarts()`, `eventEnds()`, `dateAdjustment()` | The current flow intentionally fails closed for free-form windows outside explicit supported modes. |
 | Censoring, demographics, provider, provenance, and source restrictions | `censoringEvents()`, demographic and attribute helpers | These must be represented in the cohort-plan model and reviewed against vocabulary/CDM semantics. |
@@ -39,4 +39,4 @@ Add a Capr capability only when all of the following are delivered together:
 
 Until then, the flow must return an explicit unsupported or clarification response rather than approximate the requested logic.
 
-Render the complete reference from its canonical JSON with `uv run doit run --reporter=error-only render_capr_reference`; use `render_capr_skill_reference` for the workflow guidance. Both commands write Markdown to stdout and can be redirected to a pager or file.
+For the canonical JSON, retrieval boundaries, and commands to render the reference or workflow guidance as Markdown on stdout, see [Offline Knowledge](OFFLINE_KNOWLEDGE.md).

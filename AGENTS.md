@@ -38,6 +38,12 @@ Current startup modes:
 
 Treat this dependency-injection boundary as intentional. Do not move MCP construction logic into `StudyAgent` without a strong reason.
 
+### Offline Knowledge Architecture
+
+For the focused `phenotype_make_computable` implementation, curated offline knowledge lives in versioned JSON under `mcp_server/prompts/phenotype_make_computable/`. Keep the compact clinical guidance and the Capr reference separate: ACP currently uses the former during scope drafting and relevant `/ohdsi` dialogue, while the latter is exposed through an MCP catalog and bounded section fetch but is not automatically included in ACP prompts. Section `scope_fields` are descriptive metadata, not an implemented automatic mapping or an executable capability contract.
+
+Extend this approach for other knowledge where useful: keep canonical curated content and stable identifiers in structured, versioned artifacts; expose only relevant, bounded material to the model; preserve sources and provenance where applicable; and document the actual integration and limits. Do not require web access at runtime or send entire references to the LLM by default. Treat retrieved knowledge as advisory: it cannot replace deterministic capability and validation contracts or the user's scope and concept-policy decisions. Derive human-readable views from the canonical JSON on demand, rather than maintaining parallel reference documents. See [Offline Knowledge](docs/OFFLINE_KNOWLEDGE.md) for the current tools, commands, and extension guidance.
+
 ## Source Of Truth
 
 When the repo contains multiple descriptions of a capability, prefer these sources in this order:
@@ -62,6 +68,7 @@ Start here before making architectural or behavioral changes:
 - [docs/SERVICE_REGISTRY.yaml](docs/SERVICE_REGISTRY.yaml)
 - [docs/WORKFLOW_PHENOTYPE_RECOMMENDATION.md](docs/WORKFLOW_PHENOTYPE_RECOMMENDATION.md)
 - [docs/WORKFLOW_PHENOTYPE_MAKE_COMPUTABLE.md](docs/WORKFLOW_PHENOTYPE_MAKE_COMPUTABLE.md)
+- [docs/OFFLINE_KNOWLEDGE.md](docs/OFFLINE_KNOWLEDGE.md)
 - [docs/WORKFLOW_CONTEXT_DIALOGUE_SLASH_OHDSI.md](docs/WORKFLOW_CONTEXT_DIALOGUE_SLASH_OHDSI.md)
 - [docs/PHENOTYPE_VALIDATION_REVIEW.md](docs/PHENOTYPE_VALIDATION_REVIEW.md)
 - [docs/SPEC_KEEPER_INTERFACE.md](docs/SPEC_KEEPER_INTERFACE.md)

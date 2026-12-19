@@ -33,6 +33,10 @@ Current prompt families include:
 - [`prompts/phenotype_make_computable/`](./prompts/phenotype_make_computable/)
 - [`prompts/concept_set_proposal/`](./prompts/concept_set_proposal/)
 
+## Offline Knowledge
+
+The phenotype-make-computable tools serve compact clinical guidance and a separate sectioned Capr reference from local JSON. ACP currently integrates the clinical guidance; Capr retrieval is an available MCP interface, not automatic prompt context. See [Offline Knowledge](../docs/OFFLINE_KNOWLEDGE.md) for limits, rendering commands, and guidance for future catalogs.
+
 ## Where To Look
 
 For service, workflow, and tool-authoring orientation, start with the maintained [`docs/`](../docs/) directory. `SERVICE_REGISTRY.yaml` is important metadata, but implementation remains the runtime source of truth.
