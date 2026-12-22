@@ -358,7 +358,7 @@ def _search_standard_via_db(query: str, domains: List[str] | None, concept_class
     schema = _safe_identifier(os.getenv("VOCAB_DATABASE_SCHEMA", "vocabulary"), "vocab_database_schema")
     table = _safe_identifier(os.getenv("VOCAB_CONCEPT_TABLE", "concept"), "vocab_concept_table")
     conditions = ["lower(concept_name) LIKE lower(:query)", "standard_concept = 'S'", "invalid_reason IS NULL"]
-    requested_limit = max(1, min(int(limit), 100))
+    requested_limit = max(1, min(int(limit), 500))
     params: Dict[str, Any] = {"query": f"%{query.strip()}%", "limit": requested_limit}
     binds = []
     if domains:
@@ -406,11 +406,11 @@ def _search_classification_ancestors_via_db(query: str, domains: List[str] | Non
     """Retrieve valid classification ancestors only for explicit review, never selection."""
     reviewable_domains = [domain for domain in (domains or []) if domain in {"Condition", "Drug"}]
     if not reviewable_domains:
-        return {"concepts": [], "count": 0, "returned_count": 0, "matched_count": 0, "matched_count_status": "exact", "limit": max(1, min(int(limit), 100)), "truncated": False, "ordering": "concept_name_ascending", "provider": "db"}
+        return {"concepts": [], "count": 0, "returned_count": 0, "matched_count": 0, "matched_count_status": "exact", "limit": max(1, min(int(limit), 500)), "truncated": False, "ordering": "concept_name_ascending", "provider": "db"}
     engine_name = _resolve_vocab_engine_name()
     schema = _safe_identifier(os.getenv("VOCAB_DATABASE_SCHEMA", "vocabulary"), "vocab_database_schema")
     table = _safe_identifier(os.getenv("VOCAB_CONCEPT_TABLE", "concept"), "vocab_concept_table")
-    requested_limit = max(1, min(int(limit), 100))
+    requested_limit = max(1, min(int(limit), 500))
     conditions = ["lower(concept_name) LIKE lower(:query)", "standard_concept = 'C'", "invalid_reason IS NULL", "domain_id IN :domains"]
     params: Dict[str, Any] = {"query": f"%{query.strip()}%", "domains": reviewable_domains, "limit": requested_limit}
     binds = [sa.bindparam("domains", expanding=True)]

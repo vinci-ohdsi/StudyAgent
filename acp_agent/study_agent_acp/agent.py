@@ -35,6 +35,7 @@ from study_agent_core.models import (
     PhenotypeScopeDraft,
     PhenotypeConceptTermProposal,
 )
+from study_agent_core.circe_review_contract import ReviewAssessmentRequest, ReviewDraftRequest, ReviewFinalRequest, ReviewPolicyAssessmentRequest, ReviewScopeRequest, ReviewTechnicalCheckRequest
 from study_agent_core.workflow_context import normalize_workflow_context
 from study_agent_core.tools import (
     cohort_methods_intent_split,
@@ -2559,7 +2560,24 @@ class StudyAgent(PhenotypeRecommendationMixin):
         normalized_context = normalize_workflow_context(current_context)
         legacy_context = normalized_context.get("legacy_context") or normalized_context
         review_step = legacy_context.get("review_step") if isinstance(legacy_context, dict) else None
-        phenotype_steps = {"phenotype_scope_draft", "phenotype_scope_checklist", "phenotype_scope_coverage_review", "phenotype_disposition_review", "concept_review", "saved_concept_review"}
+        phenotype_steps = {"phenotype_scope_draft", "phenotype_scope_checklist", "phenotype_scope_coverage_review", "phenotype_disposition_review", "concept_review", "saved_concept_review", "circe_scope_capture", "circe_scope_approved", "circe_candidate_review", "circe_policy_approved", "circe_technical_review", "circe_expression_attested", "circe_approved"}
+        if isinstance(review_step, str) and review_step.startswith("circe_"):
+            # Replace client-supplied capability claims with current service facts.
+            normalized_context.pop("capabilities", None)
+            nested = normalized_context.get("legacy_context")
+            if isinstance(nested, dict):
+                nested.pop("capabilities", None)
+            capabilities = self.circe_review_capabilities()
+            patterns = capabilities.get("patterns") or []
+            selected = next((item for item in patterns if item.get("id") == "drug_condition_age_overlap_v1"), None)
+            normalized_context["service_capabilities"] = {
+                "contract_version": "circe-review-1", "status": capabilities.get("status", "unavailable"),
+                "runtime_compatibility": capabilities.get("runtime_compatibility", "not_checked"),
+                "vocabulary_provider": capabilities.get("vocabulary_provider", "not_checked"),
+                "pattern": selected,
+                "review_status_source": "client_held_not_rechecked_in_dialogue",
+            }
+            normalized_context = normalize_workflow_context(normalized_context)
         selected_knowledge = prompt_full.get("offline_knowledge", {}) if review_step in phenotype_steps else {}
         if review_step in phenotype_steps and not self._valid_phenotype_knowledge_catalog(selected_knowledge):
             return {"status": "error", "error": "offline_knowledge_unavailable"}
@@ -4522,6 +4540,310 @@ class StudyAgent(PhenotypeRecommendationMixin):
             "results": results,
             "complete": bool(results) and all(item["status"] in {"covered", "concept_review"} for item in results),
         }
+
+    def circe_review_capabilities(self) -> Dict[str, Any]:
+        """Report enabled tool combinations without inferring runtime compatibility."""
+        base = {"contract_version": "circe-review-1", "runtime_compatibility": "not_checked",
+                "vocabulary_provider": "not_checked", "clinical_validation": False,
+                "technical_profile_circer_versions": ["1.3.3"]}
+        if self._mcp_client is None:
+            return {**base, "status": "unavailable", "reason": "mcp_unavailable", "patterns": []}
+        try:
+            inventory = self._mcp_client.list_tools()
+            if not isinstance(inventory, list) or any(not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in inventory):
+                raise ValueError("invalid_inventory")
+            names = {row["name"] for row in inventory}
+        except Exception:
+            return {**base, "status": "unavailable", "reason": "mcp_inventory_unavailable", "patterns": []}
+        common = {"vocab_search_standard", "circe_review_diagnostics"}
+        specs = [
+            ("drug_condition_age_overlap_v1", {"circe_draft_scope_validate", "circe_draft_drug_condition_age"},
+             {"event_order": "first_qualifying", "drug_free_rule": "overlaps", "condition_placement": "entry_qualification", "age_basis": "event_year_minus_birth_year"}),
+            ("condition_repeated_v1", {"circe_condition_scope_validate", "circe_draft_condition"},
+             {"event_order": "primary_all_qualified_first_output_all", "exit_anchor": "endDate"}),
+            ("condition_visit_overlap_v1", {"circe_condition_scope_validate", "circe_draft_condition"},
+             {"event_order": "primary_all_qualified_all_output_all", "exit_anchor": "startDate", "visit_overlap": "qualifying_event_overlap"}),
+        ]
+        patterns = [{"id": name, "operation_available": (common | required) <= names, "constraints": constraints,
+                     "missing_tools": sorted((common | required) - names)} for name, required, constraints in specs]
+        return {**base, "status": "available", "patterns": patterns,
+                "message": "Tool inventory does not establish R version compatibility, vocabulary availability, or clinical validity."}
+
+    def review_circe_scope(self, request: ReviewScopeRequest) -> Dict[str, Any]:
+        """Validate scope shape and retrieve two explicit, bounded candidate lanes."""
+        from study_agent_core.circe_review_contract import ReviewSnapshot, artifact_digest
+
+        snapshot = ReviewSnapshot(contract_version=request.contract_version, canonicalization_version="study-agent-json-1",
+                                  scope=request.scope, requirements=request.requirements, concept_policies={}, circe_expression={})
+        digests = snapshot.digests()
+        if self._mcp_client is None:
+            return {"status": "unavailable", "error": "mcp_unavailable"}
+        pattern = request.scope.get("pattern")
+        scope_tool = "circe_draft_scope_validate" if pattern == "drug_condition_age_overlap_v1" else "circe_condition_scope_validate"
+        checked = self.call_tool(scope_tool, {"scope": request.scope})
+        payload = checked.get("full_result")
+        if checked.get("status") != "ok" or not isinstance(payload, dict):
+            return {"status": "unavailable", "error": "scope_validator_unavailable"}
+        if payload.get("status") == "invalid_input":
+            return {"status": "invalid_input", "errors": payload.get("errors", [])}
+        if payload.get("status") != "valid_scope_shape" or payload.get("scope_digest") != artifact_digest(request.scope):
+            return {"status": "unavailable", "error": "scope_validator_mismatch"}
+        if request.action == "assess_scope":
+            return {"contract_version": request.contract_version, "status": "scope_review_required",
+                    "scope": request.scope, "requirements": [item.model_dump() for item in request.requirements],
+                    "scope_digest": digests["scope"], "requirements_digest": digests["requirements"],
+                    "scope_approval": "not_approved", "clinical_review": "not_assessed"}
+        approval = request.scope_approval
+        if approval is None or approval.decision != "scope" or approval.scope_digest != digests["scope"]:
+            return {"status": "scope_approval_required", "scope_digest": digests["scope"]}
+        lanes = []
+        fields = ("conceptId", "conceptName", "domainId", "vocabularyId", "conceptClassId", "standardConcept")
+        if pattern == "drug_condition_age_overlap_v1":
+            searches = [(request.scope["drug_term"], "Drug"), (request.scope["condition_term"], "Condition")]
+        elif pattern == "condition_repeated_v1":
+            searches = [(request.scope["condition_term"], "Condition")]
+        elif pattern == "condition_visit_overlap_v1":
+            searches = [(request.scope["visit_term"], "Visit"), (request.scope["condition_term"], "Condition")]
+        else:
+            return {"status": "unavailable", "error": "unsupported_scope_pattern"}
+        for name, domain in searches:
+            search = self.call_tool("vocab_search_standard", {"query": name, "domains": [domain],
+                                                              "vocabulary_ids": [], "limit": request.candidate_limit})
+            result = search.get("full_result")
+            if search.get("status") != "ok" or not isinstance(result, dict) or result.get("error"):
+                return {"status": "unavailable", "error": "candidate_search_failed", "domain": domain}
+            rows = result.get("concepts")
+            if not isinstance(rows, list) or len(rows) > request.candidate_limit:
+                return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+            candidates = []
+            seen: set[int] = set()
+            for row in rows:
+                if not isinstance(row, dict) or type(row.get("conceptId")) is not int or row["conceptId"] <= 0 or row.get("domainId") != domain:
+                    return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+                if row["conceptId"] in seen:
+                    return {"status": "unavailable", "error": "candidate_search_duplicate", "domain": domain}
+                seen.add(row["conceptId"])
+                if any(value is not None and (not isinstance(value, str) or len(value) > 500)
+                       for key, value in row.items() if key in fields and key != "conceptId"):
+                    return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+                candidates.append({key: row.get(key) for key in fields if key in row})
+            matched = result.get("matched_count")
+            truncated = result.get("truncated")
+            reported_count = result.get("returned_count")
+            provider_limit = result.get("limit")
+            if ((reported_count is not None and (type(reported_count) is not int or reported_count != len(candidates)))
+                    or (provider_limit is not None and (type(provider_limit) is not int or provider_limit < 1 or provider_limit > request.candidate_limit))):
+                return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+            if (matched is not None and (type(matched) is not int or matched < len(candidates))) or (truncated is not None and type(truncated) is not bool):
+                return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+            if matched is not None and truncated is not None and truncated != (matched > len(candidates)):
+                return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+            if matched is not None and truncated is None:
+                truncated = matched > len(candidates)
+            for metadata_key in ("provider", "ordering", "matched_count_status"):
+                value = result.get(metadata_key)
+                if value is not None and (not isinstance(value, str) or len(value) > 200):
+                    return {"status": "unavailable", "error": "candidate_search_invalid", "domain": domain}
+            lanes.append({"concept_set_name": name, "domain": domain, "candidates": candidates,
+                          "returned_count": len(candidates), "matched_count": matched, "truncated": truncated,
+                          "matched_count_status": result.get("matched_count_status", "not_available"),
+                          "candidate_limit": request.candidate_limit, "provider_reported_limit": provider_limit,
+                          "ordering": result.get("ordering", "provider_defined"),
+                          "provider": result.get("provider", "unknown")})
+        return {"contract_version": request.contract_version, "status": "needs_concept_review",
+                "scope_digest": digests["scope"], "lanes": lanes, "scope_approval": "attested",
+                "concept_policy_approval": "not_approved", "candidate_limit_is_completeness_evidence": False,
+                "clinical_review": "not_assessed"}
+
+    def assess_circe_policy(self, request: ReviewPolicyAssessmentRequest) -> Dict[str, Any]:
+        from study_agent_core.circe_review_contract import ReviewSnapshot
+
+        snapshot = ReviewSnapshot(contract_version=request.contract_version, canonicalization_version="study-agent-json-1",
+                                  scope=request.scope, requirements=request.requirements,
+                                  concept_policies=request.concept_policies, circe_expression={})
+        digests = snapshot.digests()
+        if request.scope_approval.decision != "scope" or request.scope_approval.scope_digest != digests["scope"]:
+            return {"status": "scope_approval_required", "scope_digest": digests["scope"]}
+        return {"status": "policy_review_required", "scope_digest": digests["scope"],
+                "policy_digest": digests["concept_policies"], "concept_policies": request.concept_policies}
+
+    def construct_circe_draft(self, request: ReviewDraftRequest) -> Dict[str, Any]:
+        """Request an unapproved draft and independently check its policy inventory."""
+        from study_agent_core.circe_policy_comparison import compare_concept_policies
+        from study_agent_core.circe_review_contract import artifact_digest
+
+        from study_agent_core.circe_review_contract import ReviewSnapshot, validate_attestations
+        snapshot = ReviewSnapshot(contract_version=request.contract_version, canonicalization_version="study-agent-json-1",
+                                  scope=request.scope, requirements=request.requirements,
+                                  concept_policies=request.concept_policies, circe_expression={})
+        errors = [error for error in validate_attestations(snapshot, [request.scope_approval, request.policy_approval])
+                  if not error.startswith("expression_")]
+        if errors:
+            return {"status": "approval_required", "attestation_errors": errors}
+        if self._mcp_client is None:
+            return {"status": "unavailable", "error": "mcp_unavailable"}
+        pattern = request.scope.get("pattern")
+        if pattern == "drug_condition_age_overlap_v1":
+            tool_name = "circe_draft_drug_condition_age"
+        elif pattern in {"condition_repeated_v1", "condition_visit_overlap_v1"}:
+            tool_name = "circe_draft_condition"
+        else:
+            return {"status": "invalid_input", "errors": [{"msg": "unsupported_scope_pattern"}]}
+        result = self.call_tool(tool_name, {"scope": request.scope, "concept_policies": request.concept_policies})
+        payload = result.get("full_result")
+        if result.get("status") != "ok" or not isinstance(payload, dict):
+            return {"status": "unavailable", "error": "draft_tool_unavailable"}
+        if payload.get("status") == "invalid_input":
+            return {"status": "invalid_input", "errors": payload.get("errors", [])}
+        if payload.get("status") != "draft" or not isinstance(payload.get("circe_expression"), dict):
+            return {"status": "unavailable", "error": "draft_tool_invalid_response"}
+        expression = payload["circe_expression"]
+        try:
+            comparison = compare_concept_policies(request.concept_policies, expression)
+            digest = artifact_digest(expression)
+            if (comparison.get("status") != "matched" or payload.get("expression_digest") != digest
+                    or payload.get("policy_digest") != artifact_digest(request.concept_policies)):
+                return {"status": "unavailable", "error": "draft_policy_integrity_failed"}
+        except ValueError:
+            return {"status": "unavailable", "error": "draft_artifact_invalid"}
+        return {
+            "contract_version": request.contract_version, "status": "draft", "scope": request.scope,
+            "concept_policies": request.concept_policies, "circe_expression": expression,
+            "canonicalization_version": "study-agent-json-1", "expression_digest": digest,
+            "policy_digest": artifact_digest(request.concept_policies), "policy_comparison": comparison,
+            "scope_approval": "attested", "policy_approval": "attested",
+            "expression_approval": "not_approved", "coverage": "unverified",
+            "technical_validation": "not_run", "clinical_review": "not_assessed",
+            "artifact_emission_authorized": False,
+            "age_note": ("The tested CirceR version uses event year minus year of birth; exact birthday age is not established."
+                         if pattern == "drug_condition_age_overlap_v1" else None),
+        }
+
+    def check_circe_review(self, request: ReviewTechnicalCheckRequest) -> Dict[str, Any]:
+        """Recheck a reviewed snapshot without treating diagnostics as full validation."""
+        from study_agent_core.circe_review_state import assess_review
+
+        snapshot = request.snapshot
+        state = assess_review(snapshot, request.attestations)
+        response: Dict[str, Any] = {
+            "contract_version": request.contract_version, "status": "incomplete",
+            "stage": state["stage"], "snapshot_digests": state["snapshot_digests"],
+            "policy_comparison": state["policy_comparison"], "attestation_errors": state["attestation_errors"],
+            "constructor_match": "not_run", "circe_sql_generation": "not_run", "capr": {"status": "not_run"},
+            "coverage": {"status": "not_run"}, "technical_validation": "incomplete",
+            "runtime_compatibility": {"status": "not_checked", "supported_circer_versions": ["1.3.3"]},
+            "clinical_review": "not_assessed", "artifact_emission_authorized": False,
+        }
+        if state["stage"] != "technical_validation_required":
+            return response
+        draft_request = ReviewDraftRequest(contract_version=request.contract_version, action="construct_draft",
+                                           scope=snapshot.scope, concept_policies=snapshot.concept_policies, requirements=snapshot.requirements,
+                                           scope_approval=next(a for a in request.attestations if a.decision == "scope"),
+                                           policy_approval=next(a for a in request.attestations if a.decision == "concept_policies"))
+        draft = self.construct_circe_draft(draft_request)
+        if draft.get("status") != "draft":
+            response["error"] = "draft_reconstruction_unavailable"
+            return response
+        if draft.get("expression_digest") != state["snapshot_digests"]["circe_expression"]:
+            response["constructor_match"] = "failed"
+            return response
+        response["constructor_match"] = "matched"
+        from study_agent_core.circe_requirement_coverage import assess_bounded_requirements
+        response["coverage"] = assess_bounded_requirements(snapshot)
+        result = self.call_tool("circe_review_diagnostics", {
+            "expression": snapshot.circe_expression, "concept_policies": snapshot.concept_policies,
+        })
+        diagnostics = result.get("full_result")
+        if result.get("status") != "ok" or not isinstance(diagnostics, dict):
+            response["error"] = "circe_diagnostics_unavailable"
+            return response
+        if (diagnostics.get("expression_digest") != state["snapshot_digests"]["circe_expression"]
+                or not isinstance(diagnostics.get("policy_comparison"), dict)
+                or diagnostics["policy_comparison"].get("status") != "matched"
+                or diagnostics["policy_comparison"].get("policy_digest") != state["snapshot_digests"]["concept_policies"]
+                or diagnostics["policy_comparison"].get("expression_digest") != state["snapshot_digests"]["circe_expression"]):
+            response["error"] = "circe_diagnostics_snapshot_mismatch"
+            return response
+        circe = diagnostics.get("circe")
+        capr = diagnostics.get("capr")
+        if not isinstance(circe, dict) or circe.get("status") not in {"passed", "failed", "not_run"}:
+            response["error"] = "circe_diagnostics_invalid"
+            return response
+        if not isinstance(capr, dict) or capr.get("status") not in {"available", "capr_unavailable", "not_run"}:
+            response["error"] = "circe_diagnostics_invalid"
+            return response
+        response["circe_sql_generation"] = circe["status"]
+        if diagnostics.get("error") in {"r_library_not_found", "invalid_timeout", "r_diagnostic_timeout", "r_diagnostic_launch_failed", "r_diagnostic_failed", "r_diagnostic_output_too_large", "r_diagnostic_output_invalid"}:
+            response["error"] = diagnostics["error"]
+        response["capr"] = {key: capr[key] for key in ("status", "message", "warnings") if key in capr}
+        response["r_versions"] = diagnostics.get("versions", {})
+        response["structure"] = diagnostics.get("structure", {"status": "unverified"})
+        # This narrowly versioned profile is based on the exact constructor
+        # shape and the synthetic SQL checks. Unknown library versions fail closed.
+        versions = response["r_versions"]
+        if isinstance(versions, dict) and isinstance(versions.get("CirceR"), str):
+            response["runtime_compatibility"] = {
+                "status": "supported" if versions["CirceR"] == "1.3.3" else "unsupported",
+                "detected_circer_version": versions["CirceR"], "supported_circer_versions": ["1.3.3"],
+            }
+            if versions["CirceR"] != "1.3.3" and "error" not in response:
+                response["error"] = "unsupported_circer_version"
+        if (response["coverage"].get("status") == "complete" and circe["status"] == "passed"
+                and capr["status"] in {"available", "capr_unavailable"}
+                and isinstance(versions, dict) and versions.get("CirceR") == "1.3.3"):
+            from study_agent_core.circe_review_contract import artifact_digest
+            evidence = {
+                "profile": f"{snapshot.scope['pattern']}-circer-1.3.3",
+                "snapshot_digests": state["snapshot_digests"],
+                "circer_version": versions["CirceR"],
+                "coverage_status": "complete", "sql_generation": "passed",
+            }
+            response["structure"] = {"status": "matched_bounded_constructor", "profile": evidence["profile"]}
+            response["technical_validation"] = "passed"
+            response["technical_check_digest"] = artifact_digest(evidence)
+            response["technical_evidence"] = evidence
+            response["sql_execution"] = "not_run"
+            if capr["status"] == "available":
+                code = capr.get("code")
+                if not isinstance(code, str) or not code or len(code.encode("utf-8")) > 1_000_000:
+                    response["capr"] = {"status": "capr_unavailable", "message": "strict_conversion_output_invalid"}
+                else:
+                    response["capr"]["code"] = code
+        return response
+
+    def approve_circe_expression(self, request: ReviewFinalRequest) -> Dict[str, Any]:
+        """Recompute checks and require a separate attestation bound to the result."""
+        from study_agent_core.circe_review_contract import validate_attestations
+
+        check_request = ReviewTechnicalCheckRequest(contract_version=request.contract_version, action="technical_check",
+                                                    snapshot=request.snapshot, attestations=request.attestations)
+        checked = self.check_circe_review(check_request)
+        if checked.get("technical_validation") != "passed":
+            return {"status": "not_approved", "reason": "technical_validation_incomplete", "technical_check": checked}
+        errors = validate_attestations(request.snapshot, request.attestations)
+        expression_approvals = [item for item in request.attestations if item.decision == "expression"]
+        if errors or len(expression_approvals) != 1:
+            return {"status": "not_approved", "reason": "expression_attestation_required", "attestation_errors": errors}
+        if expression_approvals[0].technical_check_digest != checked.get("technical_check_digest"):
+            return {"status": "not_approved", "reason": "technical_check_attestation_stale"}
+        return {
+            "contract_version": request.contract_version, "status": "approved",
+            "canonicalization_version": request.snapshot.canonicalization_version,
+            "scope": request.snapshot.scope,
+            "requirements": [item.model_dump() for item in request.snapshot.requirements],
+            "concept_policies": request.snapshot.concept_policies,
+            "circe_expression": request.snapshot.circe_expression,
+            "snapshot_digests": checked["snapshot_digests"],
+            "attestations": [item.model_dump(exclude_none=True) for item in request.attestations],
+            "technical_check": checked, "clinical_review": "not_assessed",
+            "artifact_emission_authorized": True, "cohort_execution_authorized": False,
+        }
+
+    def assess_circe_review(self, request: ReviewAssessmentRequest) -> Dict[str, Any]:
+        """Assess client-held review data without requiring a server session."""
+        from study_agent_core.circe_review_state import assess_review
+
+        return assess_review(request.snapshot, request.attestations)
 
     def run_phenotype_make_computable_flow(
         self,

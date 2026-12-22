@@ -1,6 +1,6 @@
 # Phenotype Make Computable
 
-`POST /flows/phenotype_make_computable` translates a confirmed, reviewed cohort scope into a pure function-form Capr R artifact and validated Circe JSON. It is a direct-narrative flow; integration from `phenotype_definition` is not implemented.
+The existing unversioned `POST /flows/phenotype_make_computable` translates a confirmed, reviewed cohort scope into a pure function-form Capr R artifact and validated Circe JSON. It is a direct-narrative flow; integration from `phenotype_definition` is not implemented. A separate, bounded `circe-review-1` contract on the same endpoint is under development; see [Circe Review Contract](CIRCE_REVIEW_CONTRACT_FOUNDATION.md) for its actual behavior and limits.
 
 ## Request lifecycle
 

@@ -42,9 +42,12 @@ study-agent-setup = "study_agent_core.env_wizard:main"
 study-agent-build-phenotype-index = "study_agent_mcp.phenotype_index_builder:main"
 
 [tool.setuptools]
-packages = ["study_agent_core", "study_agent_mcp", "study_agent_acp"]
+packages = ["study_agent_core", "study_agent_mcp", "study_agent_mcp.tools", "study_agent_mcp.retrieval", "study_agent_acp"]
 
 [tool.setuptools.package-dir]
 study_agent_core = "core/study_agent_core"
 study_agent_mcp = "mcp_server/study_agent_mcp"
 study_agent_acp = "acp_agent/study_agent_acp"
+
+[tool.setuptools.package-data]
+study_agent_mcp = ["circe_*.json"]

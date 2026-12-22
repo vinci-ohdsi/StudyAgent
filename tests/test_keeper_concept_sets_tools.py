@@ -667,3 +667,42 @@ def test_database_vocabulary_search_uses_top_for_sql_server(monkeypatch, search,
     search(*args)
     assert statements[1].startswith("SELECT TOP (:limit)")
     assert " LIMIT " not in statements[1]
+
+
+@pytest.mark.mcp
+@pytest.mark.parametrize("requested", [500, 999])
+def test_database_vocabulary_review_limit_reaches_500_with_truncation(monkeypatch, requested):
+    calls = []
+    rows = [{"concept_id": i, "concept_name": f"Drug {i}", "vocabulary_id": "RxNorm", "domain_id": "Drug",
+             "concept_class_id": "Ingredient", "standard_concept": "S"} for i in range(1, 501)]
+
+    class Result:
+        def scalar_one(self):
+            return 600
+        def mappings(self):
+            return self
+        def all(self):
+            return rows
+
+    class Connection:
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+        def execute(self, statement, params):
+            calls.append(dict(params))
+            return Result()
+
+    class Engine:
+        dialect = type("Dialect", (), {"name": "postgresql"})()
+        def connect(self):
+            return Connection()
+
+    monkeypatch.setattr(keeper_concept_sets, "create_engine_with_dependencies", lambda *args, **kwargs: Engine())
+    monkeypatch.setenv("OMOP_DB_ENGINE", "postgresql://example")
+    result = keeper_concept_sets._search_standard_via_db("drug", ["Drug"], None, requested)
+    assert result["limit"] == 500
+    assert calls[-1]["limit"] == 500
+    assert result["returned_count"] == 500
+    assert result["matched_count"] == 600
+    assert result["truncated"] is True

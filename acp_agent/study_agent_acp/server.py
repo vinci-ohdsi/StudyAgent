@@ -359,8 +359,62 @@ class ACPRequestHandler(BaseHTTPRequestHandler):
 
         if self.path == "/flows/phenotype_make_computable":
             try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > 3_100_000:
+                    self.close_connection = True
+                    _write_json(self, 413, {"error": "request_size_exceeded"})
+                    return
+                body = _read_json(self)
+                if not isinstance(body, dict):
+                    raise ValueError("request_must_be_object")
+            except Exception:
+                _write_json(self, 422, {"error": "invalid_payload: malformed_request"})
+                return
+            if "contract_version" in body:
+                if body["contract_version"] != "circe-review-1":
+                    _write_json(self, 422, {"error": "unsupported_contract_version", "supported": ["circe-review-1"]})
+                    return
+                try:
+                    from study_agent_core.circe_review_contract import ReviewAssessmentRequest, ReviewCapabilitiesRequest, ReviewDraftRequest, ReviewFinalRequest, ReviewPolicyAssessmentRequest, ReviewScopeRequest, ReviewTechnicalCheckRequest
+                    action = body.get("action")
+                    if action == "capabilities":
+                        request = ReviewCapabilitiesRequest.model_validate(body)
+                    elif action == "assess_review":
+                        request = ReviewAssessmentRequest.model_validate(body)
+                    elif action == "assess_policy":
+                        request = ReviewPolicyAssessmentRequest.model_validate(body)
+                    elif action == "construct_draft":
+                        request = ReviewDraftRequest.model_validate(body)
+                    elif action == "technical_check":
+                        request = ReviewTechnicalCheckRequest.model_validate(body)
+                    elif action == "approve_expression":
+                        request = ReviewFinalRequest.model_validate(body)
+                    elif action in {"assess_scope", "retrieve_candidates"}:
+                        request = ReviewScopeRequest.model_validate(body)
+                    else:
+                        raise ValueError("unsupported_action")
+                except Exception:
+                    _write_json(self, 422, {"error": "invalid_circe_review_request"})
+                    return
+                if action == "capabilities":
+                    result = self.agent.circe_review_capabilities()
+                elif action == "assess_review":
+                    result = self.agent.assess_circe_review(request)
+                elif action == "assess_policy":
+                    result = self.agent.assess_circe_policy(request)
+                elif action == "construct_draft":
+                    result = self.agent.construct_circe_draft(request)
+                elif action == "technical_check":
+                    result = self.agent.check_circe_review(request)
+                elif action == "approve_expression":
+                    result = self.agent.approve_circe_expression(request)
+                else:
+                    result = self.agent.review_circe_scope(request)
+                _write_json(self, 200, result)
+                return
+            try:
                 from study_agent_core.models import PhenotypeMakeComputableInput
-                payload = PhenotypeMakeComputableInput(**_read_json(self))
+                payload = PhenotypeMakeComputableInput(**body)
             except Exception as exc:
                 _write_json(self, 422, {"error": f"invalid_payload: {exc}"})
                 return
